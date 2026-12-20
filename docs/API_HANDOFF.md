@@ -19,3 +19,5 @@ Implement B0/B1 on a new branch based on this branch:
 No redesign, desktop HTTP cutover, Kotlin, paid providers, real-data migrations, public exposure, deployment or direct main writes. Provider and physical-device accuracy remain unverified. Existing expression parsing is not established as an untrusted-input sandbox. Authentication/ownership and further API groups need their own later boundary work.
 
 If source access, execution or write tools are unavailable, state the exact limit. Do not fabricate applied changes or passing tests. A GitHub connection alone does not establish current file contents or execution.
+
+For the B0/B1 implementation, see [the local API milestone](API_B0_B1.md).
