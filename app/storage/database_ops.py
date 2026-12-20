@@ -3,6 +3,8 @@ import uuid
 import datetime
 from typing import List, Optional
 from sqlalchemy.orm import joinedload
+from backend.infrastructure.persistence.paths import get_data_root
+from backend.infrastructure.persistence.json_files import write_json
 
 from .database import (
     SessionLocal, User, Subject, Notebook, Material, Video, 
@@ -67,14 +69,11 @@ def create_notebook(name: str, subject_id: Optional[str] = None, override_id: st
         # Only create a JSON file if we're NOT using an override_id
         # (meaning NotebookStorage hasn't already created one)
         if not override_id:
-            base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-            nb_dir = os.path.join(base_dir, "storage_data", "boards")
+            nb_dir = str(get_data_root() / "boards")
             os.makedirs(nb_dir, exist_ok=True)
             file_path = os.path.join(nb_dir, f"{nb_id}.json")
             if not os.path.exists(file_path):
-                import json
-                with open(file_path, "w") as f:
-                    json.dump({"board_id": nb_id, "title": name, "items": []}, f)
+                write_json(file_path, {"board_id": nb_id, "title": name, "items": []}, dict)
             
         return notebook
 
@@ -227,50 +226,12 @@ def update_material_status(
     file_size: Optional[int] = None,
     last_indexed_at: Optional[datetime.datetime] = None
 ) -> Optional[Material]:
-    with SessionLocal() as db:
-        mat = db.query(Material).filter(Material.id == material_id).first()
-        if mat:
-            mat.ingestion_status = status
-            if error is not None:
-                mat.ingestion_error = error
-            if chunk_count is not None:
-                mat.chunk_count = chunk_count
-            if content_hash is not None:
-                mat.content_hash = content_hash
-            if file_size is not None:
-                mat.file_size = file_size
-            if last_indexed_at is not None:
-                mat.last_indexed_at = last_indexed_at
-            db.commit()
-            db.refresh(mat)
-            return mat
-    return None
+    from backend.infrastructure.persistence.materials import MaterialRepository
+    return MaterialRepository(SessionLocal).update_material_status(material_id=material_id, status=status, error=error, chunk_count=chunk_count, content_hash=content_hash, file_size=file_size, last_indexed_at=last_indexed_at)
 
 def replace_subject_chunks(material_id: str, subject_id: str, chunks: List[dict]):
-    """Transactionally deletes old chunks for a material and inserts new ones."""
-    with SessionLocal() as db:
-        # Delete old chunks
-        db.query(SubjectChunk).filter(SubjectChunk.material_id == material_id).delete()
-        
-        # Insert new chunks
-        for chunk in chunks:
-            c = SubjectChunk(
-                id=chunk.get("id"),
-                subject_id=subject_id,
-                material_id=material_id,
-                chunk_index=chunk.get("chunk_index"),
-                document_title=chunk.get("document_title"),
-                chapter=chunk.get("chapter"),
-                section=chunk.get("section"),
-                page_number=chunk.get("page_number"),
-                content_type=chunk.get("content_type"),
-                text=chunk.get("text"),
-                token_count=chunk.get("token_count"),
-                content_hash=chunk.get("content_hash"),
-                parent_path=chunk.get("parent_path")
-            )
-            db.add(c)
-        db.commit()
+    from backend.infrastructure.persistence.materials import MaterialRepository
+    return MaterialRepository(SessionLocal).replace_subject_chunks(material_id=material_id, subject_id=subject_id, chunks=chunks)
 
 def delete_video(video_id: str) -> Optional[str]:
     """Deletes a video record from the DB. Returns the video_url so the caller can remove the physical file."""

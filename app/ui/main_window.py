@@ -294,6 +294,18 @@ class MainWindow(QMainWindow):
         # Export
         QShortcut(QKeySequence("Ctrl+E"), self).activated.connect(self._convert_to_latex)
 
+    def closeEvent(self, event):
+        # Never destroy a running child QThread; cancellation is cooperative.
+        running = [worker for worker in self.findChildren(QThread) if worker.isRunning()]
+        if running:
+            self._clear_active_requests("window_close")
+            for worker in running:
+                worker.requestInterruption()
+            event.ignore()
+            QTimer.singleShot(100, self.close)
+            return
+        super().closeEvent(event)
+
     def _init_ui(self):
         # Outer Translucent Container
         outer_widget = QWidget(self)
@@ -1131,27 +1143,22 @@ class MainWindow(QMainWindow):
         
         def _on_success(result):
             if self._active_ocr_worker != worker:
-                worker.deleteLater()
                 return
             self.scene.clear_ocr_in_flight()
             self._active_ocr_worker = None
             if self._is_request_stale("recognition", payload):
                 self._complete_active_request("recognition", getattr(payload, "request_id", None))
-                worker.deleteLater()
                 return
             self._complete_active_request("recognition", getattr(payload, "request_id", None))
             if getattr(result, "confidence", 0.0) < 0.45:
                 self._on_auto_ai_failed(
                     f"Low-confidence reading: {getattr(result, 'plain_text', '')}. Select the equation and try Feather again."
                 )
-                worker.deleteLater()
                 return
             self._on_auto_ai_requested(result, target_pos)
-            worker.deleteLater()
             
         def _on_failure(failure):
             if self._active_ocr_worker != worker:
-                worker.deleteLater()
                 return
             self.scene.clear_ocr_in_flight()
             self._active_ocr_worker = None
@@ -1162,8 +1169,13 @@ class MainWindow(QMainWindow):
                 error_msg = "Network timeout... switching to backup provider"
                 
             self._on_auto_ai_failed(error_msg)
-            worker.deleteLater()
             
+        def _on_completed():
+            if self._active_ocr_worker is worker and worker.isInterruptionRequested():
+                self._active_ocr_worker = None
+                self.scene.clear_ocr_in_flight()
+        worker.completed.connect(_on_completed)
+        worker.finished.connect(worker.deleteLater)
         worker.success_emitted.connect(_on_success)
         worker.failure_emitted.connect(_on_failure)
         worker.start()
@@ -1184,6 +1196,9 @@ class MainWindow(QMainWindow):
         """Invalidates all active background requests when switching notebooks/subjects."""
         if hasattr(self, "_active_requests") and self._active_requests:
             self._active_requests.clear()
+        for worker in list(getattr(self, "_solver_workers", [])) + [getattr(self, "_active_ocr_worker", None)]:
+            if hasattr(worker, "request"):
+                worker.requestInterruption()
 
     def _is_request_stale(self, channel_or_request: object, request: object = None) -> bool:
         """Determines if an async response belongs to a past notebook/attempt/subject/revision context."""
@@ -1201,8 +1216,10 @@ class MainWindow(QMainWindow):
         if not req:
             return True
 
-        if hasattr(self, "_active_requests") and self._active_requests:
+        if hasattr(self, "_active_requests"):
             active_req = self._active_requests.get(channel)
+            if active_req is None:
+                return True
             if active_req is not None:
                 active_id = getattr(active_req, "request_id", None)
                 req_id = getattr(req, "request_id", None)
@@ -1258,23 +1275,7 @@ class MainWindow(QMainWindow):
         from shared.contracts.tutoring import TutorMode, FeedbackSeverity
         from .items.answer_bubble import AnswerBubble
 
-        class TutorWorker(QThread):
-            finished = pyqtSignal(object, QPointF, list) # emits TutorResponse, pos, source_stroke_ids
-            error = pyqtSignal(str)
-
-            def __init__(self, request: ContextRequest, pos, orchestrator, source_stroke_ids, parent=None):
-                super().__init__(parent)
-                self.request = request
-                self.pos = pos
-                self.orchestrator = orchestrator
-                self.source_stroke_ids = source_stroke_ids
-
-            def run(self):
-                try:
-                    response = self.orchestrator.process_request(self.request)
-                    self.finished.emit(response, self.pos, self.source_stroke_ids)
-                except Exception as e:
-                    self.error.emit(str(e))
+        from app.workers.tutor_worker import TutorWorker
 
         source_stroke_ids = query.source_stroke_ids if hasattr(query, 'source_stroke_ids') else []
         is_auto_check_query = getattr(query, 'is_auto_check', False)
@@ -1385,6 +1386,7 @@ class MainWindow(QMainWindow):
 
         worker.finished.connect(_on_finished)
         worker.error.connect(_on_error)
+        worker.completed.connect(lambda: self._solver_workers.remove(worker) if worker in self._solver_workers else None)
         self._solver_workers.append(worker)
         worker.start()
 
@@ -2616,21 +2618,7 @@ class MainWindow(QMainWindow):
 
             self._register_active_request("ask", req)
 
-            class TutorAskWorker(QThread):
-                finished = pyqtSignal(object)
-                error = pyqtSignal(str)
-
-                def __init__(self, request, orchestrator, parent=None):
-                    super().__init__(parent)
-                    self.request = request
-                    self.orchestrator = orchestrator
-
-                def run(self):
-                    try:
-                        resp = self.orchestrator.process_request(self.request)
-                        self.finished.emit(resp)
-                    except Exception as e:
-                        self.error.emit(str(e))
+            from app.workers.tutor_worker import TutorAskWorker
 
             ask_worker = TutorAskWorker(req, self.tutor_orchestrator, parent=self)
 
@@ -2661,6 +2649,7 @@ class MainWindow(QMainWindow):
                 self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
                 bubble.update_solution(q, f"Could not complete tutoring inquiry: {err}")
 
+            ask_worker.completed.connect(lambda: self._solver_workers.remove(ask_worker) if ask_worker in self._solver_workers else None)
             ask_worker.finished.connect(_on_ask_finished)
             ask_worker.error.connect(_on_ask_error)
             self._solver_workers.append(ask_worker)

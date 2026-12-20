@@ -18,8 +18,8 @@ import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from app.storage.database import Base, get_engine
-import app.storage.models.learning # Ensure new models are loaded
+from backend.infrastructure.persistence.database import Base, get_engine
+import backend.infrastructure.persistence.learning # Ensure new models are loaded
 
 # add your model's MetaData object here
 # for 'autogenerate' support
@@ -28,7 +28,8 @@ target_metadata = Base.metadata
 # Set the SQLAlchemy URL dynamically if not already explicitly provided (e.g., in tests)
 if not config.get_main_option("sqlalchemy.url") or config.get_main_option("sqlalchemy.url") in ("driver://user:pass@localhost/dbname", ""):
     engine = get_engine()
-    config.set_main_option("sqlalchemy.url", str(engine.url))
+    # ConfigParser treats percent signs as interpolation, including URL escapes.
+    config.set_main_option("sqlalchemy.url", str(engine.url).replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

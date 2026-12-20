@@ -5,8 +5,10 @@ Board State Serialization & Deserialization Model (JSON Storage)
 import json
 import os
 import time
+from backend.infrastructure.persistence.paths import get_data_root
+from backend.infrastructure.persistence.json_files import read_json, write_json
 
-BOARDS_DIR = os.path.abspath("storage_data/boards")
+BOARDS_DIR = str(get_data_root() / "boards")
 
 class BoardModel:
     def __init__(self, title: str = "Untitled Board", board_id: str = None):
@@ -32,16 +34,15 @@ class BoardModel:
     def save(self):
         os.makedirs(BOARDS_DIR, exist_ok=True)
         file_path = os.path.join(BOARDS_DIR, f"{self.board_id}.json")
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, indent=2)
+        write_json(file_path, self.to_dict(), dict)
 
     @classmethod
     def load(cls, board_id: str) -> "BoardModel":
         file_path = os.path.join(BOARDS_DIR, f"{board_id}.json")
-        if not os.path.exists(file_path):
+        try:
+            data = read_json(file_path, dict)
+        except FileNotFoundError:
             return cls(title="New Board", board_id=board_id)
-        with open(file_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
         board = cls(title=data.get("title", "Untitled"), board_id=data.get("board_id"))
         board.created_at = data.get("created_at", "")
         board.updated_at = data.get("updated_at", "")
@@ -58,8 +59,7 @@ class BoardModel:
             if fn.endswith(".json"):
                 fp = os.path.join(BOARDS_DIR, fn)
                 try:
-                    with open(fp, "r", encoding="utf-8") as f:
-                        data = json.load(f)
+                    data = read_json(fp, dict)
                     boards.append(data)
                 except Exception:
                     pass

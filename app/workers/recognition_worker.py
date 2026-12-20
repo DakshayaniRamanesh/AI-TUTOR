@@ -1,19 +1,28 @@
 from PyQt6.QtCore import QThread, pyqtSignal
 from shared.contracts.recognition import RecognitionRequest, RecognitionResult
 from shared.contracts.tutoring import EngineFailure
-from app.services.recognition.recognizer import Recognizer
+from backend.application.recognition.recognizer import Recognizer
 
 class RecognitionWorker(QThread):
     success_emitted = pyqtSignal(RecognitionResult)
     failure_emitted = pyqtSignal(EngineFailure)
+    completed = pyqtSignal()
 
     def __init__(self, recognizer: Recognizer, request: RecognitionRequest, parent=None):
         super().__init__(parent)
         # State isolated immediately (no UI widget references)
         self.recognizer = recognizer
-        self.request = request
+        self.request = request.model_copy(deep=True)
 
     def run(self):
+        try:
+            self._execute()
+        finally:
+            self.completed.emit()
+
+    def _execute(self):
+        if self.isInterruptionRequested():
+            return
         # Executes outside GUI thread
         try:
             result = self.recognizer.recognize(self.request)
@@ -25,6 +34,8 @@ class RecognitionWorker(QThread):
                 technical_details=str(e)
             )
         
+        if self.isInterruptionRequested():
+            return
         # Emits structured payloads
         if isinstance(result, RecognitionResult):
             if not result.plain_text or not result.plain_text.strip():

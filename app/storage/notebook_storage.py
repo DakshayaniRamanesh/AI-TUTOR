@@ -13,11 +13,13 @@ import os
 import json
 import time
 import traceback
+from backend.infrastructure.persistence.paths import get_data_root
+from backend.infrastructure.persistence.json_files import delete_json, read_json, write_json
 
 _BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-BOARDS_DIR = os.path.join(_BASE_DIR, "storage_data", "boards")
-INDEX_FILE = os.path.join(_BASE_DIR, "storage_data", "notebooks_index.json")
-FOLDERS_FILE = os.path.join(_BASE_DIR, "storage_data", "folders_index.json")
+BOARDS_DIR = str(get_data_root() / "boards")
+INDEX_FILE = str(get_data_root() / "notebooks_index.json")
+FOLDERS_FILE = str(get_data_root() / "folders_index.json")
 
 MAX_FOLDER_DEPTH = 10
 
@@ -36,25 +38,20 @@ class NotebookStorage:
         Each entry includes folder_id (None = root).
         """
         cls._ensure_dirs()
-        if not os.path.exists(INDEX_FILE):
-            return []
         try:
-            with open(INDEX_FILE, "r", encoding="utf-8") as f:
-                index = json.load(f)
-            # Backfill folder_id for legacy entries
-            for entry in index:
-                entry.setdefault("folder_id", None)
-            return sorted(index, key=lambda x: x.get("updated_at", ""), reverse=True)
-        except Exception as err:
-            print(f"[NotebookStorage] Notice reading index: {err}")
+            index = read_json(INDEX_FILE, list)
+        except FileNotFoundError:
             return []
+        # Backfill folder_id for legacy entries
+        for entry in index:
+            entry.setdefault("folder_id", None)
+        return sorted(index, key=lambda x: x.get("updated_at", ""), reverse=True)
 
     @classmethod
     def _save_index(cls, index: list[dict]):
         cls._ensure_dirs()
         try:
-            with open(INDEX_FILE, "w", encoding="utf-8") as f:
-                json.dump(index, f, indent=2)
+            write_json(INDEX_FILE, index, list)
         except Exception as err:
             print(f"[NotebookStorage] Notice saving index: {err}")
             raise err
@@ -68,19 +65,15 @@ class NotebookStorage:
         Parent_id=None means root-level folder.
         """
         cls._ensure_dirs()
-        if not os.path.exists(FOLDERS_FILE):
-            return []
         try:
-            with open(FOLDERS_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
+            return read_json(FOLDERS_FILE, list)
+        except FileNotFoundError:
             return []
 
     @classmethod
     def _save_folders(cls, folders: list[dict]):
         cls._ensure_dirs()
-        with open(FOLDERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(folders, f, indent=2)
+        write_json(FOLDERS_FILE, folders, list)
 
     @classmethod
     def get_folder_tree(cls) -> list[dict]:
@@ -145,11 +138,10 @@ class NotebookStorage:
         for nb in all_notebooks:
             if nb.get("folder_id") in target_ids:
                 f_path = os.path.join(BOARDS_DIR, f"{nb['id']}.json")
-                if os.path.exists(f_path):
-                    try:
-                        os.remove(f_path)
-                    except Exception:
-                        pass
+                try:
+                    delete_json(f_path)
+                except Exception:
+                    pass
                 deleted_nbs += 1
             else:
                 remaining_nbs.append(nb)
@@ -228,8 +220,7 @@ class NotebookStorage:
             "updated_at": now_str,
             "items": [],
         }
-        with open(file_path, "w", encoding="utf-8") as f:
-            json.dump(board_payload, f, indent=2)
+        write_json(file_path, board_payload, dict)
 
         index = cls.get_index()
         index.append(meta)
@@ -255,8 +246,7 @@ class NotebookStorage:
             "items": items_data or [],
         }
         try:
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(payload, f, indent=2)
+            write_json(file_path, payload, dict)
         except Exception as err:
             print(f"[NotebookStorage] ERROR writing notebook {notebook_id} to disk: {err}")
             traceback.print_exc()
@@ -315,20 +305,16 @@ class NotebookStorage:
     def load_notebook(cls, notebook_id: str) -> dict:
         cls._ensure_dirs()
         file_path = os.path.join(BOARDS_DIR, f"{notebook_id}.json")
-        if not os.path.exists(file_path):
-            raise FileNotFoundError(f"Notebook {notebook_id} file not found.")
-        with open(file_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+        return read_json(file_path, dict)
 
     @classmethod
     def delete_notebook(cls, notebook_id: str) -> bool:
         cls._ensure_dirs()
         file_path = os.path.join(BOARDS_DIR, f"{notebook_id}.json")
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception as err:
-                print(f"[NotebookStorage] Notice deleting file: {err}")
+        try:
+            delete_json(file_path)
+        except Exception as err:
+            print(f"[NotebookStorage] Notice deleting file: {err}")
 
         index = cls.get_index()
         new_index = [entry for entry in index if entry["id"] != notebook_id]

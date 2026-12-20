@@ -2,7 +2,7 @@ import re
 import threading
 from typing import Optional, Callable
 from PyQt6.QtCore import QObject, pyqtSignal
-from backend.latex_video.narration_planner import _LatexToSpeech
+from backend.domain.reasoning.speech import _LatexToSpeech
 
 def clean_text_for_speech(text: str) -> str:
     """

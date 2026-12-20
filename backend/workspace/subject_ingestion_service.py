@@ -4,12 +4,12 @@ import uuid
 import datetime
 
 from backend.workspace.pdf_hierarchical_parser import PdfHierarchicalParser
-from app.services.document.image_extraction import ImageExtractionAdapter
-from app.storage.database_ops import update_material_status, replace_subject_chunks
+from backend.infrastructure.providers.image_extraction import ImageExtractionAdapter
+from backend.infrastructure.persistence.materials import MaterialRepository
 from backend.workspace.subject_vector_store import SubjectVectorStore
-from app.services.knowledge.graph_extraction_service import KnowledgeGraphExtractionService
-from app.services.knowledge.graph_reconciliation_service import GraphReconciliationService
-from app.services.knowledge.semantic_graph_extractor import SemanticGraphExtractor
+from backend.application.knowledge.graph_extraction_service import KnowledgeGraphExtractionService
+from backend.application.knowledge.graph_reconciliation_service import GraphReconciliationService
+from backend.application.knowledge.semantic_graph_extractor import SemanticGraphExtractor
 
 
 class SubjectIngestionService:
@@ -18,10 +18,13 @@ class SubjectIngestionService:
     Handles extraction, chunking, database storage, FTS indexing, and vector indexing.
     """
     
-    def __init__(self):
-        self.pdf_parser = PdfHierarchicalParser()
-        self.image_extractor = ImageExtractionAdapter()
-        self.vector_store = SubjectVectorStore()
+    def __init__(self, repository=None, pdf_parser=None, image_extractor=None, vector_store=None, semantic_extractor=None):
+        self.materials = repository or MaterialRepository()
+        self.session_factory = self.materials.Session
+        self.pdf_parser = pdf_parser or PdfHierarchicalParser()
+        self.image_extractor = image_extractor or ImageExtractionAdapter()
+        self.vector_store = vector_store or SubjectVectorStore()
+        self.semantic_extractor = semantic_extractor or SemanticGraphExtractor()
         
     def _compute_hash(self, file_path: str) -> str:
         hasher = hashlib.sha256()
@@ -50,8 +53,8 @@ class SubjectIngestionService:
             content_hash = self._compute_hash(file_path)
 
             if not force_reindex:
-                from app.storage.database import get_session_factory, Material
-                with get_session_factory()() as session:
+                from backend.infrastructure.persistence.database import get_session_factory, Material
+                with self.session_factory() as session:
                     existing = session.query(Material).filter_by(id=material_id).first()
                     if (existing and existing.content_hash == content_hash and
                             existing.ingestion_status in ("READY", "PARTIAL")):
@@ -63,7 +66,7 @@ class SubjectIngestionService:
                             "unchanged": True,
                         }
             
-            update_material_status(material_id, "EXTRACTING", content_hash=content_hash, file_size=file_size)
+            self.materials.update_material_status(material_id, "EXTRACTING", content_hash=content_hash, file_size=file_size)
             
             # Extract
             raw_chunks = []
@@ -100,10 +103,10 @@ class SubjectIngestionService:
                     "material_id": material_id
                 })
 
-            update_material_status(material_id, "INDEXING")
+            self.materials.update_material_status(material_id, "INDEXING")
 
             # Transactional replace in SQLite (Triggers FTS)
-            replace_subject_chunks(material_id, subject_id, db_chunks)
+            self.materials.replace_subject_chunks(material_id, subject_id, db_chunks)
 
             # Attempt vector indexing
             # Delete old points first
@@ -114,41 +117,47 @@ class SubjectIngestionService:
                 status = "PARTIAL"  # No chunks from stub image extraction
             else:
                 # Only vector index if Gemini is available
-                if self.vector_store.embeddings._available and len(db_chunks) > 0:
-                    n_vector = self.vector_store.ingest_chunks(db_chunks, cancel_check=cancel_check)
-                    status = "READY"
+                if self.vector_store.embeddings._available and not getattr(self.vector_store, 'degraded_reason', None) and len(db_chunks) > 0:
+                    try:
+                        n_vector = self.vector_store.ingest_chunks(db_chunks, cancel_check=cancel_check)
+                        status = "READY" if n_vector == len(db_chunks) else "PARTIAL"
+                    except Exception as vector_error:
+                        if cancel_check and cancel_check():
+                            raise
+                        print(f"Vector indexing unavailable; lexical chunks retained: {vector_error}")
+                        status = "PARTIAL"
                 else:
                     status = "PARTIAL"
 
-            update_material_status(material_id, status, chunk_count=len(db_chunks), last_indexed_at=datetime.datetime.utcnow())
+            self.materials.update_material_status(material_id, status, chunk_count=len(db_chunks), last_indexed_at=datetime.datetime.utcnow())
             
             # --- Graph Extraction ---
             try:
                 if cancel_check and cancel_check():
                     raise Exception("Cancelled before graph extraction")
 
-                from app.storage.database import get_session_factory, Material
-                with get_session_factory()() as session:
+                from backend.infrastructure.persistence.database import get_session_factory, Material
+                with self.session_factory() as session:
                     mat = session.query(Material).filter_by(id=material_id).first()
                     if not mat or mat.content_hash != content_hash:
                         print("Stale material build detected, aborting graph extraction.")
                         raise Exception("Stale build")
                         
-                graph_service = KnowledgeGraphExtractionService()
+                graph_service = KnowledgeGraphExtractionService(session_factory=self.session_factory)
                 snapshot = graph_service.extract_structural_graph(subject_id, material_id)
                 
                 # Semantic Concept & Edge Extraction
-                sem_nodes, sem_edges = SemanticGraphExtractor().extract_semantic_graph(subject_id, material_id, db_chunks)
+                sem_nodes, sem_edges = self.semantic_extractor.extract_semantic_graph(subject_id, material_id, db_chunks)
                 snapshot.nodes.extend(sem_nodes)
                 snapshot.edges.extend(sem_edges)
                 
                 # Stale check before applying
-                with get_session_factory()() as session:
+                with self.session_factory() as session:
                     mat = session.query(Material).filter_by(id=material_id).first()
                     if not mat or mat.content_hash != content_hash:
                         raise Exception("Stale build detected right before reconciliation.")
 
-                GraphReconciliationService().reconcile_material_graph(subject_id, material_id, snapshot.nodes, snapshot.edges)
+                GraphReconciliationService(session_factory=self.session_factory).reconcile_material_graph(subject_id, material_id, snapshot.nodes, snapshot.edges)
             except Exception as graph_err:
                 # Don't fail the whole ingestion if graph extraction fails
                 print(f"Graph extraction failed: {graph_err}")
@@ -161,7 +170,7 @@ class SubjectIngestionService:
             }
 
         except Exception as e:
-            update_material_status(material_id, "FAILED", error=str(e))
+            self.materials.update_material_status(material_id, "FAILED", error=str(e))
             return {
                 "status": "FAILED",
                 "material_id": material_id,
