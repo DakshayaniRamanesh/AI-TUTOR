@@ -4,6 +4,7 @@ Frameless macOS Window Design with Traffic Light Controls, Sidebar (~260px), Top
 """
 
 import os
+import uuid
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout, QListWidget,
     QListWidgetItem, QPushButton, QLineEdit, QLabel, QFrame,
@@ -61,11 +62,15 @@ MagicOrbWidget = FeatherAIButton
 from app.services.reasoning.stem_solver import solve_stem_question
 from app.services.document.pdf_rag_manager import PdfRAGManager
 from app.services.tutoring.video_gen_client import request_video_generation
+from shared.contracts.video import VideoGenerationRequest
 from ..storage.board_model import BoardModel
 from ..storage.notebook_storage import NotebookStorage
 from ..storage.downloads_manager import DownloadsManager
 from app.services.reasoning.latex_client import request_latex_generation, LatexPollWorker
+from shared.contracts.latex import LatexGenerationRequest, LatexGenerationMode, LatexSourceAnchor
+from shared.contracts.common import CanvasBBox
 from ..collaboration.collab_session_manager import CollabSessionManager
+from shared.ai_client import ai_client
 
 # ── Autosave Configuration ─────────────────────────────────────────────────────
 # Delay (ms) after the last scene change before autosave fires to disk.
@@ -245,13 +250,15 @@ class MainWindow(QMainWindow):
         
         from app.controllers.learning_controller import LearningController
         self.learning_controller = LearningController(self.memory_repo, parent=self)
-        self.learning_controller.ensure_active_attempt()
-        self.current_learning_session_id = self.learning_controller.current_session_id
-        self.current_attempt_id = self.learning_controller.current_attempt_id
+        self.current_learning_session_id: str | None = None
+        self.current_attempt_id: str | None = None
 
-        # ── Autosave State ─────────────────────────────────────────────────────
-        # ID of the currently open notebook. None = demo/unsaved canvas.
+        # Active background request tracking by channel (e.g., 'recognition', 'check_step', 'ask')
+        self._active_requests: dict = {}
+
+        # ID of the currently open notebook and active subject. None = demo/unsaved canvas.
         self._current_notebook_id: str | None = None
+        self.current_subject_id: str | None = None
         # Single-shot debounce timer: fires _do_autosave after user pauses editing.
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
@@ -264,6 +271,7 @@ class MainWindow(QMainWindow):
 
         self._apply_global_styles()
         self._init_ui()
+        self.current_user_id = getattr(getattr(self.subjects_list_view, "current_user", None), "id", None)
         self._setup_shortcuts()
         self._update_window_corners()
 
@@ -427,7 +435,29 @@ class MainWindow(QMainWindow):
 
         # Connect Navigation Signals
         def _open_blank():
+            self._clear_active_requests("blank_canvas")
             self.subject_detail_view.current_subject_id = None
+            self.current_subject_id = None
+            self._current_notebook_id = None
+            self.current_learning_session_id = None
+            self.current_attempt_id = None
+            self.learning_controller.current_session_id = None
+            self.learning_controller.current_attempt_id = None
+            self.current_board = BoardModel("Untitled Notebook")
+            self.title_edit.setText(self.current_board.title)
+            self.scene.reset_context(notebook_id=None, clear_items=True)
+            # Reasoning and memory must work before the first manual save.
+            self.current_learning_session_id = self.memory_repo.start_learning_session(
+                notebook_id=None,
+                user_id=getattr(self, "current_user_id", None),
+                subject_id=None,
+            )
+            self.current_attempt_id = self.memory_repo.start_problem_attempt(
+                self.current_learning_session_id
+            )
+            self.learning_controller.current_session_id = self.current_learning_session_id
+            self.learning_controller.current_attempt_id = self.current_attempt_id
+            self._update_context_indicator()
             self.main_stack.setCurrentWidget(canvas_wrapper)
             self._set_sidebar_active_button("canvas")
             
@@ -450,6 +480,7 @@ class MainWindow(QMainWindow):
 
         self.subject_detail_view.open_notebook.connect(self._on_load_notebook_requested)
         self.subject_detail_view.open_pdf_in_viewer.connect(self._on_subject_pdf_requested)
+        self.subject_detail_view.ask_tutor_requested.connect(self._on_ask_tutor_concept_requested)
 
         self.main_stack.addWidget(self.home_view)
         self.main_stack.addWidget(self.subjects_list_view)
@@ -503,8 +534,11 @@ class MainWindow(QMainWindow):
 
     def _on_open_subject_detail(self, subject_id: str):
         """Loads the requested subject from the DB and switches the view."""
+        self._clear_active_requests("subject_switch")
+        self.current_subject_id = subject_id
         self.subject_detail_view.load_subject(subject_id)
         self.main_stack.setCurrentWidget(self.subject_detail_view)
+        self._update_context_indicator()
 
     def _on_subject_pdf_requested(self, file_path: str):
         """Opens a PDF from the subject dashboard inside the whiteboard's PDF viewer tab."""
@@ -1031,6 +1065,12 @@ class MainWindow(QMainWindow):
         pl.addWidget(self.lbl_zoom)
         pl.addWidget(btn_zoom_in)
 
+        # Context Indicator
+        self.lbl_context_indicator = QLabel("Workspace · Ready", pill)
+        self.lbl_context_indicator.setObjectName("ContextIndicatorLabel")
+        self.lbl_context_indicator.setStyleSheet("font-size: 11px; font-weight: 500; color: #64748b; padding: 0 6px;")
+        pl.addWidget(self.lbl_context_indicator)
+
         # Separator
         sep1 = QFrame(pill)
         sep1.setFrameShape(QFrame.Shape.VLine)
@@ -1078,6 +1118,7 @@ class MainWindow(QMainWindow):
             payload.learning_session_id = self.current_learning_session_id
             
         self.magic_orb.set_state("thinking", "Recognizing handwriting...")
+        self._register_active_request("recognition", payload)
         
         from app.services.recognition.vision_recognizer import VisionRecognizer, RealProviderClient
         from app.workers.recognition_worker import RecognitionWorker
@@ -1094,6 +1135,17 @@ class MainWindow(QMainWindow):
                 return
             self.scene.clear_ocr_in_flight()
             self._active_ocr_worker = None
+            if self._is_request_stale("recognition", payload):
+                self._complete_active_request("recognition", getattr(payload, "request_id", None))
+                worker.deleteLater()
+                return
+            self._complete_active_request("recognition", getattr(payload, "request_id", None))
+            if getattr(result, "confidence", 0.0) < 0.45:
+                self._on_auto_ai_failed(
+                    f"Low-confidence reading: {getattr(result, 'plain_text', '')}. Select the equation and try Feather again."
+                )
+                worker.deleteLater()
+                return
             self._on_auto_ai_requested(result, target_pos)
             worker.deleteLater()
             
@@ -1103,12 +1155,71 @@ class MainWindow(QMainWindow):
                 return
             self.scene.clear_ocr_in_flight()
             self._active_ocr_worker = None
-            self._on_auto_ai_failed(failure.user_message)
+            self._complete_active_request("recognition", getattr(payload, "request_id", None))
+            
+            error_msg = getattr(failure, 'user_message', "Recognition failed")
+            if getattr(failure, 'is_retryable', False):
+                error_msg = "Network timeout... switching to backup provider"
+                
+            self._on_auto_ai_failed(error_msg)
             worker.deleteLater()
             
         worker.success_emitted.connect(_on_success)
         worker.failure_emitted.connect(_on_failure)
         worker.start()
+
+    def _register_active_request(self, channel: str, request: object):
+        """Registers an active request for a channel ('recognition', 'check_step', 'ask')."""
+        if not hasattr(self, "_active_requests") or self._active_requests is None:
+            self._active_requests = {}
+        self._active_requests[channel] = request
+
+    def _complete_active_request(self, channel: str, request_id: str = None):
+        """Removes active request registration upon completion or error."""
+        if hasattr(self, "_active_requests") and channel in self._active_requests:
+            if request_id is None or getattr(self._active_requests[channel], "request_id", None) == request_id:
+                del self._active_requests[channel]
+
+    def _clear_active_requests(self, reason: str = "switch"):
+        """Invalidates all active background requests when switching notebooks/subjects."""
+        if hasattr(self, "_active_requests") and self._active_requests:
+            self._active_requests.clear()
+
+    def _is_request_stale(self, channel_or_request: object, request: object = None) -> bool:
+        """Determines if an async response belongs to a past notebook/attempt/subject/revision context."""
+        if request is None:
+            req = channel_or_request
+            mode_str = str(getattr(req, "tutor_mode", "")).upper()
+            if mode_str in ("ASK", "EXPLAIN"):
+                channel = "ask"
+            else:
+                channel = "check_step"
+        else:
+            channel = channel_or_request
+            req = request
+
+        if not req:
+            return True
+
+        if hasattr(self, "_active_requests") and self._active_requests:
+            active_req = self._active_requests.get(channel)
+            if active_req is not None:
+                active_id = getattr(active_req, "request_id", None)
+                req_id = getattr(req, "request_id", None)
+                if active_id and req_id and active_id != req_id:
+                    return True
+
+        if hasattr(req, "subject_id") and req.subject_id and req.subject_id != getattr(self, "current_subject_id", None):
+            return True
+        if hasattr(req, "notebook_id") and req.notebook_id and req.notebook_id != getattr(self, "_current_notebook_id", None):
+            return True
+        if hasattr(req, "attempt_id") and req.attempt_id and req.attempt_id != getattr(self, "current_attempt_id", None):
+            return True
+        if hasattr(req, "semantic_block_id") and req.semantic_block_id and hasattr(self, "scene") and hasattr(self.scene, "active_block_id") and req.semantic_block_id != getattr(self.scene, "active_block_id", None):
+            return True
+        if hasattr(req, "canvas_revision") and req.canvas_revision and hasattr(self, "scene") and hasattr(self.scene, "revision") and req.canvas_revision != self.scene.revision:
+            return True
+        return False
 
     def _on_auto_ai_requested(self, query: object, target_pos: QPointF, mode: str = None):
         from app.services.recognition.content_router import ContentRouter, RouteTarget
@@ -1141,63 +1252,134 @@ class MainWindow(QMainWindow):
         self.magic_orb.set_state("thinking", "Analyzing...")
         clean_pos = self._find_non_overlapping_pos(target_pos, width=400.0, height=200.0)
 
-        # Wire up the new Phase 4 Tutor Orchestrator!
+        # Wire up the unified Phase 4 Tutor Orchestrator!
+        import uuid
+        from shared.contracts.context import ContextRequest, ContextScope
+        from shared.contracts.tutoring import TutorMode, FeedbackSeverity
+        from .items.answer_bubble import AnswerBubble
+
         class TutorWorker(QThread):
-            finished = pyqtSignal(object, QPointF, list) # emits TutorFeedback, pos, source_stroke_ids
+            finished = pyqtSignal(object, QPointF, list) # emits TutorResponse, pos, source_stroke_ids
             error = pyqtSignal(str)
 
-            def __init__(self, query_text, pos, orchestrator, attempt_id, source_stroke_ids, group_id, group_revision, parent=None):
+            def __init__(self, request: ContextRequest, pos, orchestrator, source_stroke_ids, parent=None):
                 super().__init__(parent)
-                self.query = query_text
+                self.request = request
                 self.pos = pos
                 self.orchestrator = orchestrator
-                self.attempt_id = attempt_id
                 self.source_stroke_ids = source_stroke_ids
-                self.group_id = group_id
-                self.group_revision = group_revision
 
             def run(self):
                 try:
-                    feedback = self.orchestrator.process_student_input(
-                        self.attempt_id, self.query, 
-                        group_id=self.group_id, group_revision=self.group_revision
-                    )
-                    self.finished.emit(feedback, self.pos, self.source_stroke_ids)
+                    response = self.orchestrator.process_request(self.request)
+                    self.finished.emit(response, self.pos, self.source_stroke_ids)
                 except Exception as e:
                     self.error.emit(str(e))
 
         source_stroke_ids = query.source_stroke_ids if hasattr(query, 'source_stroke_ids') else []
-        group_id = query.group_id if hasattr(query, 'group_id') else None
-        group_revision = query.group_revision if hasattr(query, 'group_revision') else 0
-        worker = TutorWorker(
-            query_text, clean_pos, self.tutor_orchestrator, 
-            self.current_attempt_id, source_stroke_ids, 
-            group_id, group_revision, parent=self
+        is_auto_check_query = getattr(query, 'is_auto_check', False)
+        if mode:
+            req_mode = mode
+        elif is_auto_check_query:
+            req_mode = "AUTO_CHECK"
+        else:
+            req_mode = "CHECK_STEP"
+        
+        canvas_context = None
+        if hasattr(query, 'group_id') and hasattr(query, 'group_bbox'):
+            from shared.contracts.context import CanvasContext, SemanticBlock, SemanticBlockType
+            
+            # Map ContentType to SemanticBlockType
+            ctype_mapping = {
+                "TEXT": SemanticBlockType.TEXT,
+                "EQUATION": SemanticBlockType.MATH,
+                "DIAGRAM": SemanticBlockType.DIAGRAM,
+                "UNKNOWN": SemanticBlockType.UNKNOWN
+            }
+            mapped_type = ctype_mapping.get(getattr(query, 'content_type', 'UNKNOWN').value if hasattr(getattr(query, 'content_type', 'UNKNOWN'), 'value') else 'UNKNOWN', SemanticBlockType.UNKNOWN)
+            
+            block = SemanticBlock(
+                block_id=query.group_id,
+                block_type=mapped_type,
+                stroke_ids=source_stroke_ids,
+                bbox=query.group_bbox,
+                recognized_text=query_text,
+                confidence=getattr(query, 'confidence', None)
+            )
+            canvas_context = CanvasContext(
+                board_id=getattr(query, 'board_id', 'canvas_board'),
+                canvas_revision=getattr(self.scene, "revision", 1),
+                semantic_blocks=[block],
+                active_block_id=block.block_id
+            )
+            
+        context_req = ContextRequest(
+            request_id=str(uuid.uuid4()),
+            subject_id=getattr(self, "current_subject_id", None),
+            notebook_id=getattr(self, "_current_notebook_id", None),
+            session_id=getattr(self, "current_learning_session_id", None),
+            attempt_id=getattr(self, "current_attempt_id", None),
+            canvas_revision=getattr(query, "canvas_revision", getattr(self.scene, "revision", 1)),
+            semantic_block_id=getattr(query, "group_id", None),
+            scope=ContextScope.SELECTION if getattr(query, "is_explicit_selection", False) else ContextScope.ACTIVE_BLOCK,
+            user_query=query_text,
+            tutor_mode=req_mode,
+            canvas_context=canvas_context,
+            source_stroke_ids=source_stroke_ids,
+            recognized_content=query_text,
+            recognition_confidence=getattr(query, 'confidence', None),
+            group_revision=getattr(query, 'group_revision', None)
         )
 
-        def _on_finished(feedback, pos, stroke_ids):
+        self._register_active_request("check_step", context_req)
+
+        worker = TutorWorker(
+            context_req, clean_pos, self.tutor_orchestrator, 
+            source_stroke_ids, parent=self
+        )
+
+        def _on_finished(response, pos, stroke_ids):
             if worker in self._solver_workers:
                 self._solver_workers.remove(worker)
                 
-            # Stale-result identity protection across notebooks
-            if worker.attempt_id != self.current_attempt_id:
+            # Stale-result identity protection across notebooks/attempts
+            if self._is_request_stale("check_step", worker.request):
                 print("[TutorWorker] Discarding stale result from a different session/notebook.")
+                self.magic_orb.set_state("idle", "")
+                self._complete_active_request("check_step", getattr(worker.request, "request_id", None))
                 return
+
+            self._complete_active_request("check_step", getattr(worker.request, "request_id", None))
+
+            is_auto_check = getattr(query, 'is_auto_check', False)
+            verdict_val = response.verdict.value if response.verdict else None
+            is_error = response.severity in [FeedbackSeverity.WARNING, FeedbackSeverity.CRITICAL]
+
+            if not is_auto_check:
+                citations_data = [c.model_dump() for c in response.citations]
+
+                bubble = AnswerBubble(
+                    title="Tutor Feedback",
+                    full_text=response.feedback_text,
+                    hints="\n".join(response.socratic_hints) if response.socratic_hints else "",
+                    verdict=verdict_val,
+                    citations=citations_data,
+                    spoken_text=response.spoken_text
+                )
+                bubble.setPos(pos)
+                bubble.bubble.citation_clicked.connect(self._on_citation_clicked)
+                self.scene.addItem(bubble)
                 
-            from shared.contracts.tutoring import FeedbackSeverity
-            from .items.answer_bubble import AnswerBubble
-            bubble = AnswerBubble(title="Tutor Feedback", full_text=feedback.feedback_text, hints="\n".join(feedback.socratic_hints) if feedback.socratic_hints else "")
-            bubble.setPos(pos)
-            self.scene.addItem(bubble)
-            
-            if stroke_ids and hasattr(self.scene, 'highlight_strokes_by_id'):
-                is_error = feedback.severity in [FeedbackSeverity.WARNING, FeedbackSeverity.ERROR]
-                self.scene.highlight_strokes_by_id(stroke_ids, is_error=is_error)
+            if stroke_ids and hasattr(self.scene, 'highlight_strokes_by_id') and verdict_val in ("VALID", "INVALID"):
+                self.scene.highlight_strokes_by_id(stroke_ids, is_error=(verdict_val == "INVALID"))
                 
             self.magic_orb.set_state("idle", "")
 
         def _on_error(err):
+            print(f"[TutorWorker] Error: {err}")
+            self._complete_active_request("check_step", getattr(worker.request, "request_id", None))
             self.magic_orb.set_state("error")
+            QTimer.singleShot(1500, lambda: self.magic_orb.set_state("idle", ""))
             if worker in self._solver_workers:
                 self._solver_workers.remove(worker)
 
@@ -1207,13 +1389,151 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _on_magic_orb_triggered(self):
-        started = self.scene.trigger_ai_on_dirty_ink()
-        if not started:
+        if getattr(self, '_visual_feather_worker', None) is not None:
+            return  # Prevent second request
+
+        # Stale result safety captures
+        self._feather_context = {
+            "subject_id": self.current_subject_id,
+            "notebook_id": self._current_notebook_id,
+            "attempt_id": self.current_attempt_id,
+            "scene_revision": getattr(self.scene, 'revision', 0)
+        }
+
+        self.magic_orb.set_state("thinking", "Looking at your canvas...")
+        image_b64 = self._capture_visible_canvas_for_feather()
+        if not image_b64:
+            self.magic_orb.set_state("error", "Nothing visible to analyze.")
+            QTimer.singleShot(2500, lambda: self.magic_orb.set_state("idle", ""))
+            return
+
+        # Find center of visible viewport to place the answer bubble near the right side
+        rect = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+        anchor_position = rect.topRight() + QPointF(-400, 100)
+
+        self._start_visual_feather_request(image_b64, anchor_position)
+
+    def _capture_visible_canvas_for_feather(self) -> str | None:
+        rect = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+        items_in_view = self.scene.items(rect)
+        if not items_in_view:
+            return None
+
+        from .items.answer_bubble import AnswerBubble
+        from .items.video_float_item import VideoFloatItem
+        from .items.group_selection import GroupSelection
+        from .items.remote_cursor import RemoteCollaboratorCursor
+
+        hidden_items = []
+        for item in self.scene.items():
+            if not item.isVisible():
+                continue
+            if isinstance(item, (AnswerBubble, VideoFloatItem, GroupSelection, RemoteCollaboratorCursor)):
+                item.setVisible(False)
+                hidden_items.append(item)
+
+        try:
+            size = rect.size().toSize()
+            if size.width() <= 0 or size.height() <= 0:
+                return None
+
+            # Limit dimension
+            if size.width() > 2000 or size.height() > 2000:
+                scale_factor = 2000.0 / max(size.width(), size.height())
+                size = (rect.size() * scale_factor).toSize()
+
+            pixmap = QPixmap(size)
+            pixmap.fill(Qt.GlobalColor.white)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self.scene.render(painter, target=QRectF(pixmap.rect()), source=rect)
+            painter.end()
+
+            buffer = QBuffer()
+            buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+            pixmap.save(buffer, "PNG")
+            return base64.b64encode(buffer.data().data()).decode('utf-8')
+        finally:
+            for item in hidden_items:
+                item.setVisible(True)
+
+    def _start_visual_feather_request(self, image_b64: str, anchor_position: QPointF):
+        from PyQt6.QtCore import QThread, pyqtSignal
+
+        class VisualFeatherWorker(QThread):
+            finished = pyqtSignal(str)
+            error = pyqtSignal(str)
+
+            def __init__(self, img_b64: str, parent=None):
+                super().__init__(parent)
+                self.img_b64 = img_b64
+
+            def run(self):
+                try:
+                    prompt = "Look at the currently visible Kestrel canvas and give the student the most useful concise answer or correction."
+                    system_instruction = (
+                        "You are Kestrel, a visual AI tutor looking at the student's current notebook canvas.\n\n"
+                        "Inspect all visible handwriting, equations, typed notes, images and diagrams.\n\n"
+                        "Give the most useful response to what is visible:\n"
+                        "- If there is a written question, answer it directly.\n"
+                        "- If there is one equation, solve or explain it concisely.\n"
+                        "- If there are multiple mathematical steps, check the latest step against the previous one.\n"
+                        "- If a step is wrong, identify the exact error and show the corrected step.\n"
+                        "- If the work is correct, confirm it and give the next useful step.\n"
+                        "- If the canvas contains notes rather than a question, briefly explain or summarize the visible concept.\n"
+                        "- Keep the response under 120 words.\n"
+                        "- Use clear mathematical notation.\n"
+                        "- Do not return JSON.\n"
+                        "- Do not use generic filler such as \"I can see your work\", \"First step captured\", or \"What should we do next?\"\n"
+                        "- Only say the content is unreadable if it is genuinely impossible to interpret."
+                    )
+                    from shared.ai_client import ai_client
+                    response = ai_client.generate_content(
+                        prompt=prompt,
+                        system_instruction=system_instruction,
+                        image_b64=self.img_b64,
+                        temperature=0.1
+                    )
+                    self.finished.emit(response)
+                except Exception as e:
+                    self.error.emit(str(e))
+
+        self._visual_feather_worker = VisualFeatherWorker(image_b64, parent=self)
+
+        def _on_finished(response_text: str):
+            self._visual_feather_worker = None
             self.magic_orb.set_state("idle")
 
+            ctx = getattr(self, '_feather_context', {})
+            if ctx.get("subject_id") != self.current_subject_id or \
+               ctx.get("notebook_id") != self._current_notebook_id or \
+               ctx.get("attempt_id") != self.current_attempt_id or \
+               ctx.get("scene_revision") != getattr(self.scene, 'revision', 0):
+                return
+
+            response_text = response_text.strip() if response_text else ""
+            if not response_text:
+                return
+
+            from .items.answer_bubble import AnswerBubble
+            clean_pos = self._find_non_overlapping_pos(anchor_position, width=400.0, height=200.0)
+            bubble = AnswerBubble(title="Kestrel", full_text=response_text)
+            bubble.setPos(clean_pos)
+            self.scene.addItem(bubble)
+
+        def _on_error(err_msg: str):
+            print(f"VisualFeatherWorker error: {err_msg}")
+            self._visual_feather_worker = None
+            self.magic_orb.set_state("error", "Kestrel could not analyze the canvas. Check the AI connection and try again.")
+            QTimer.singleShot(3500, lambda: self.magic_orb.set_state("idle", ""))
+
+        self._visual_feather_worker.finished.connect(_on_finished)
+        self._visual_feather_worker.error.connect(_on_error)
+        self._visual_feather_worker.start()
+
     def _on_auto_ai_failed(self, error_msg: str):
-        self.magic_orb.set_state("error")
-        QTimer.singleShot(1500, lambda: self.magic_orb.set_state("idle"))
+        self.magic_orb.set_state("error", error_msg)
+        QTimer.singleShot(2500, lambda: self.magic_orb.set_state("idle", ""))
 
     def _on_auto_ai_toggled(self, enabled: bool):
         self.scene.auto_ai_enabled = enabled
@@ -1563,6 +1883,18 @@ class MainWindow(QMainWindow):
         bubble.setPos(center_pos)
         self.scene.addItem(bubble)
 
+    def _on_ask_tutor_concept_requested(self, query: str):
+        """
+        Triggered when student clicks '✦ Ask AI Tutor About Concept' in Knowledge Graph.
+        Navigates to the canvas whiteboard and focuses the AskBar with the concept query ready.
+        """
+        self.main_stack.setCurrentWidget(self._canvas_wrapper)
+        self._set_sidebar_active_button("canvas")
+        if hasattr(self, "ask_bar"):
+            self.ask_bar.input_field.setText(query)
+            self.ask_bar.input_field.setFocus()
+            self.ask_bar.input_field.selectAll()
+
     def _toggle_sidebar(self):
         if self.sidebar.isVisible():
             self.sidebar.hide()
@@ -1776,11 +2108,28 @@ class MainWindow(QMainWindow):
             if not (ok and name.strip()):
                 return
             try:
-                meta = NotebookStorage.create_notebook(name.strip())
+                meta = NotebookStorage.create_notebook(name.strip(), subject_id=self.current_subject_id)
+                from app.storage.database_ops import create_notebook as db_create_notebook
+                db_create_notebook(name.strip(), self.current_subject_id, override_id=meta["id"])
                 self._current_notebook_id = meta["id"]
                 self.current_board.board_id = meta["id"]
                 self.current_board.title = meta["name"]
                 self.title_edit.setText(meta["name"])
+                self.scene.set_notebook_id(meta["id"])
+                if self.current_learning_session_id:
+                    self.memory_repo.bind_session_context(
+                        self.current_learning_session_id,
+                        notebook_id=meta["id"],
+                        user_id=self.current_user_id,
+                        subject_id=self.current_subject_id,
+                    )
+                else:
+                    self.current_learning_session_id = self.memory_repo.get_or_create_active_session(
+                        notebook_id=meta["id"], user_id=self.current_user_id, subject_id=self.current_subject_id
+                    )
+                    self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
+                self.learning_controller.current_session_id = self.current_learning_session_id
+                self.learning_controller.current_attempt_id = self.current_attempt_id
             except Exception as err:
                 traceback.print_exc()
                 QMessageBox.warning(self, "Save Failed", f"Could not create notebook:\n{err}")
@@ -1807,7 +2156,9 @@ class MainWindow(QMainWindow):
             self._set_save_status("Saving...")
             name = self.current_board.title or "Untitled Notebook"
             items_data = self.scene.to_dict_list()
-            NotebookStorage.save_notebook(self._current_notebook_id, name, items_data)
+            NotebookStorage.save_notebook(
+                self._current_notebook_id, name, items_data, subject_id=self.current_subject_id
+            )
             if hasattr(self, 'notebooks_panel'):
                 self.notebooks_panel.refresh()
             self._set_save_status("Saved", clear_after_ms=2000)
@@ -1847,13 +2198,41 @@ class MainWindow(QMainWindow):
 
     def _on_load_notebook_requested(self, notebook_id: str):
         try:
+            # Stop any voice narration and clear pending OCR
+            from app.services.tutoring.voice_service import VoiceNarrationService
+            VoiceNarrationService.instance().stop()
+            if hasattr(self, 'scene') and self.scene:
+                self.scene.clear_ocr_in_flight()
+
+            self._clear_active_requests("notebook_switch")
             payload = NotebookStorage.load_notebook(notebook_id)
             self._current_notebook_id = payload.get("board_id", notebook_id)
             self.current_board.board_id = payload.get("board_id", notebook_id)
             self.current_board.title = payload.get("title", "Notebook")
             self.title_edit.setText(self.current_board.title)
-            self.current_learning_session_id = self.memory_repo.get_or_create_active_session(notebook_id=self._current_notebook_id)
+
+            # Restore subject context. New JSON files carry subject_id; legacy files can resolve it from SQL.
+            self.current_subject_id = payload.get("subject_id")
+            if not self.current_subject_id:
+                try:
+                    from app.storage.database import SessionLocal, Notebook
+                    with SessionLocal() as db:
+                        db_nb = db.query(Notebook).filter(Notebook.id == self._current_notebook_id).first()
+                        self.current_subject_id = db_nb.subject_id if db_nb else None
+                except Exception as e:
+                    print(f"[MainWindow] Could not resolve legacy notebook subject: {e}")
+
+            self.scene.reset_context(notebook_id=self._current_notebook_id, clear_items=False)
+            user_id = getattr(self, "current_user_id", None)
+            self.current_learning_session_id = self.memory_repo.get_or_create_active_session(
+                notebook_id=self._current_notebook_id,
+                user_id=user_id,
+                subject_id=self.current_subject_id
+            )
             self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
+            self.learning_controller.current_session_id = self.current_learning_session_id
+            self.learning_controller.current_attempt_id = self.current_attempt_id
+            self._update_context_indicator()
             
             self.scene.load_from_dict_list(
                 payload.get("items", []),
@@ -1866,6 +2245,39 @@ class MainWindow(QMainWindow):
             self._set_sidebar_active_button("canvas")
         except Exception as err:
             QMessageBox.warning(self, "Load Failed", f"Could not load notebook:\n{err}")
+
+    def _on_citation_clicked(self, chip: dict):
+        """Opens the cited material in the split-screen PDF viewer at the exact page."""
+        material_id = chip.get("material_id")
+        page_num = chip.get("page_number")
+        if material_id:
+            try:
+                from app.storage.database import SessionLocal, Material
+                with SessionLocal() as db:
+                    mat = db.query(Material).filter(Material.id == material_id).first()
+                    if mat and mat.file_path and os.path.exists(mat.file_path):
+                        self._on_subject_pdf_requested(mat.file_path)
+                        if page_num and hasattr(self, 'pdf_viewer_widget') and hasattr(self.pdf_viewer_widget, "go_to_page"):
+                            self.pdf_viewer_widget.go_to_page(page_num)
+            except Exception as e:
+                print(f"[MainWindow] Citation click navigation error: {e}")
+
+    def _update_context_indicator(self):
+        """Updates the calm status pill with the active subject and available resources count."""
+        if not hasattr(self, 'lbl_context_indicator'):
+            return
+        if self.current_subject_id:
+            try:
+                from app.storage.database import SessionLocal, Subject, Material
+                with SessionLocal() as db:
+                    subj = db.query(Subject).filter(Subject.id == self.current_subject_id).first()
+                    mat_count = db.query(Material).filter(Material.subject_id == self.current_subject_id).count()
+                    subj_name = subj.name if subj else "Subject"
+                    self.lbl_context_indicator.setText(f"{subj_name} · {mat_count} source{'s' if mat_count != 1 else ''} available")
+            except Exception:
+                self.lbl_context_indicator.setText("Subject Workspace · Ready")
+        else:
+            self.lbl_context_indicator.setText("Workspace · Ready")
 
     def _on_notebook_git_requested(self, notebook_id: str):
         self.git_notes_panel.open_notebook_vcs(notebook_id)
@@ -1969,7 +2381,15 @@ class MainWindow(QMainWindow):
         self.reference_panel.hide()
 
     def _on_generate_video_requested(self, selected_text: str):
-        job_id = request_video_generation(selected_text)
+        job_id = request_video_generation(
+            VideoGenerationRequest(
+                request_id=f"job_{uuid.uuid4().hex[:8]}",
+                explanation_goal=selected_text,
+                recognized_content=selected_text,
+                subject_id=self.current_subject_id,
+                notebook_id=self._current_notebook_id,
+            )
+        )
         center_pos = self.view.mapToScene(self.view.viewport().rect().center())
         v_item = VideoFloatItem(job_id=job_id, title=f"Video: {selected_text[:18]}...", video_url_or_path="")
         v_item.setPos(center_pos.x() + 300, center_pos.y())
@@ -1991,12 +2411,17 @@ class MainWindow(QMainWindow):
             current_subject = self.subject_detail_view.current_subject_id     
 
         job_id = request_video_generation(
-            selected_text="Explain this document.", 
-            pdf_path=pdf_path,
-            page_range=page_range,         
-            emphasis_note=emphasis,       
-            output_type=out_type,
-            subject_id=current_subject or ""
+            VideoGenerationRequest(
+                request_id=f"job_{uuid.uuid4().hex[:8]}",
+                explanation_goal="Explain this document.",
+                subject_id=current_subject or None,
+                notebook_id=self._current_notebook_id,
+                tutor_mode="EXPLAIN",
+                pdf_path=pdf_path,
+                page_range=page_range or None,
+                emphasis_note=emphasis or None,
+                output_type=out_type or "video"
+            )
         )
         
         title = "Markdown: Study Notes" if out_type == "notes" else "Video Lesson"
@@ -2166,13 +2591,80 @@ class MainWindow(QMainWindow):
             worker.start()
             return
 
-        # 3. Grounded RAG if PDF Study Mode is active
-        if hasattr(self, 'pdf_rag_mgr') and self.pdf_rag_mgr.is_loaded() and hasattr(self, 'pdf_viewer_widget') and self.pdf_viewer_widget.isVisible():
-            ai_response = self.pdf_rag_mgr.generate_grounded_answer(question)
-            center_pos = self._find_non_overlapping_pos(raw_pos, width=580.0, height=220.0)
-            bubble = AnswerBubble(title="PDF Grounded Answer", full_text=ai_response, question=question)
-            bubble.setPos(center_pos)
+        # 3. Grounded Tutor Orchestrator with Subject RAG and Real Citations
+        if self.current_subject_id or any(k in q.lower() for k in ["explain", "tutorial", "notes", "why", "what", "how", "step"]):
+            import uuid
+            from shared.contracts.context import ContextRequest
+            from shared.contracts.tutoring import TutorMode
+
+            tutor_m = TutorMode.EXPLAIN if "explain" in q.lower() else TutorMode.ASK
+            req = ContextRequest(
+                request_id=str(uuid.uuid4()),
+                subject_id=self.current_subject_id,
+                notebook_id=getattr(self, "_current_notebook_id", None),
+                session_id=getattr(self, "current_learning_session_id", None),
+                attempt_id=getattr(self, "current_attempt_id", None),
+                user_query=q,
+                tutor_mode=tutor_m
+            )
+
+            place_pos = self._find_non_overlapping_pos(raw_pos, width=580.0, height=240.0)
+            bubble = AnswerBubble(title="AI Tutor", full_text=f"Consulting subject material for: {q}...", question=q)
+            bubble.setPos(place_pos)
+            bubble.bubble.citation_clicked.connect(self._on_citation_clicked)
             self.scene.addItem(bubble)
+
+            self._register_active_request("ask", req)
+
+            class TutorAskWorker(QThread):
+                finished = pyqtSignal(object)
+                error = pyqtSignal(str)
+
+                def __init__(self, request, orchestrator, parent=None):
+                    super().__init__(parent)
+                    self.request = request
+                    self.orchestrator = orchestrator
+
+                def run(self):
+                    try:
+                        resp = self.orchestrator.process_request(self.request)
+                        self.finished.emit(resp)
+                    except Exception as e:
+                        self.error.emit(str(e))
+
+            ask_worker = TutorAskWorker(req, self.tutor_orchestrator, parent=self)
+
+            def _on_ask_finished(response):
+                if ask_worker in self._solver_workers:
+                    self._solver_workers.remove(ask_worker)
+
+                if self._is_request_stale("ask", ask_worker.request):
+                    print("[TutorAskWorker] Discarding stale result.")
+                    if bubble.scene() == self.scene:
+                        self.scene.removeItem(bubble)
+                    self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
+                    return
+
+                self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
+                citations_data = [c.model_dump() for c in response.citations]
+                bubble.update_solution(q, {
+                    "full_solution": response.feedback_text,
+                    "hints": "\n".join(response.socratic_hints) if response.socratic_hints else "",
+                    "citations": citations_data,
+                    "spoken_text": response.spoken_text,
+                    "verdict": response.verdict.value if response.verdict else None
+                })
+
+            def _on_ask_error(err):
+                if ask_worker in self._solver_workers:
+                    self._solver_workers.remove(ask_worker)
+                self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
+                bubble.update_solution(q, f"Could not complete tutoring inquiry: {err}")
+
+            ask_worker.finished.connect(_on_ask_finished)
+            ask_worker.error.connect(_on_ask_error)
+            self._solver_workers.append(ask_worker)
+            ask_worker.start()
             return
 
         if target_pos:
@@ -2219,27 +2711,71 @@ class MainWindow(QMainWindow):
         worker.start()
 
     def _convert_to_latex(self):
+        template_type = self.latex_combo.currentText()
+        is_document = (template_type == "Document")
+
         selected = self.scene.selectedItems()
         if not selected and not self.scene.items():
             QMessageBox.warning(self, "No Content", "There is nothing on the canvas to convert.")
             return
 
-        if selected:
+        if is_document and not selected:
+            # Mode 2: Viewport -> Document
+            rect = self.view.mapToScene(self.view.viewport().rect()).boundingRect()
+            
+            # Find supported items intersecting viewport
+            # Exclude overlays like UI buttons, floating toolbars
+            items_in_view = self.scene.items(rect)
+            if not items_in_view:
+                QMessageBox.warning(self, "No Content", "No renderable content visible in current view.")
+                return
+        else:
+            # Mode 1: Selection -> Exact
+            if not selected:
+                QMessageBox.information(self, "Select Content", "Select the exact ink or items to convert to LaTeX.")
+                return
             rect = selected[0].sceneBoundingRect()
             for item in selected[1:]:
                 rect = rect.united(item.sceneBoundingRect())
-        else:
-            rect = self.scene.itemsBoundingRect()
+            rect.adjust(-20, -20, 20, 20)
 
         if rect.isEmpty():
             return
-
-        rect.adjust(-20, -20, 20, 20)
 
         size = rect.size().toSize()
         if size.width() > 2000 or size.height() > 2000:
             scale_factor = 2000.0 / max(size.width(), size.height())
             size = (rect.size() * scale_factor).toSize()
+
+        from .items.answer_bubble import AnswerBubble
+        from .items.video_float_item import VideoFloatItem
+        from .items.group_selection import GroupSelection
+        from .items.remote_cursor import RemoteCollaboratorCursor
+
+        hidden_items = []
+        for item in self.scene.items():
+            if not item.isVisible():
+                continue
+            
+            # Hide overlays
+            if isinstance(item, (AnswerBubble, VideoFloatItem, GroupSelection, RemoteCollaboratorCursor)):
+                item.setVisible(False)
+                hidden_items.append(item)
+                continue
+                
+            # If Selection mode, hide anything not selected
+            if not is_document and selected and item not in selected:
+                # Need to verify it's not a child of a selected item
+                parent = item.parentItem()
+                is_selected_descendant = False
+                while parent:
+                    if parent in selected:
+                        is_selected_descendant = True
+                        break
+                    parent = parent.parentItem()
+                if not is_selected_descendant:
+                    item.setVisible(False)
+                    hidden_items.append(item)
 
         from PyQt6.QtCore import QRectF
         pixmap = QPixmap(size)
@@ -2249,33 +2785,43 @@ class MainWindow(QMainWindow):
         self.scene.render(painter, target=QRectF(pixmap.rect()), source=rect)
         painter.end()
 
+        # Restore visibility
+        for item in hidden_items:
+            item.setVisible(True)
+
         buffer = QBuffer()
         buffer.open(QIODevice.OpenModeFlag.WriteOnly)
         pixmap.save(buffer, "PNG")
         image_b64 = buffer.data().toBase64().data().decode()
 
-        template_type = self.latex_combo.currentText()
-        current_mode = self.ask_bar.get_mode() if hasattr(self, 'ask_bar') else "study"
-        action = self.classroom_action_combo.currentText()
-
-        try:
-            job_id, is_local_direct = request_latex_generation(image_b64, template_type, current_mode, action)
-        except Exception as e:
-            QMessageBox.warning(self, "API Connection Error",
-                f"Could not connect to the backend server.\n"
-                f"Please ensure you are running the backend local server.\n\nError: {e}")
-            return
+        request = LatexGenerationRequest(
+            request_id=f"latex_{uuid.uuid4().hex[:8]}",
+            subject_id=self.current_subject_id,
+            notebook_id=self._current_notebook_id,
+            canvas_revision=self.scene.revision,
+            mode=LatexGenerationMode.VIEWPORT_DOCUMENT if template_type == "Document" else LatexGenerationMode.SELECTION_EXACT,
+            anchor=LatexSourceAnchor(
+                selected_item_ids=[getattr(item, "item_id", str(id(item))) for item in selected],
+                selected_stroke_ids=[getattr(item, "item_id", str(id(item))) for item in selected if hasattr(item, "path")],
+                scene_bbox=CanvasBBox(
+                    x=rect.x(), y=rect.y(), width=rect.width(), height=rect.height()
+                ),
+                image_width=size.width(),
+                image_height=size.height()
+            ),
+            image_b64=image_b64,
+            template_type=template_type,
+            classroom_action=self.classroom_action_combo.currentText() if hasattr(self, "classroom_action_combo") else "Solve Question",
+        )
 
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.start_task(f"Generating {template_type}...")
+        self._register_active_request("latex", request)
 
         self.latex_worker = LatexPollWorker(
-            job_id,
-            image_b64=image_b64,
-            template_type=template_type,
-            mode=current_mode,
-            classroom_action=action,
-            is_local_direct=is_local_direct,
+            request=request,
+            is_local_direct=None,
+            parent=self
         )
         self.latex_worker.status_updated.connect(self._on_latex_status_updated)
         self.latex_worker.latex_ready.connect(self._on_latex_ready)
@@ -2308,6 +2854,24 @@ class MainWindow(QMainWindow):
         self.ask_bar.set_pdf_mode(False)
         self.canvas_tabs.setCurrentWidget(self.view)
 
+    def _on_citation_clicked(self, citation_data: dict):
+        """Open a cited material by database material id and jump to its PDF page."""
+        material_id = citation_data.get("material_id")
+        page_number = citation_data.get("page_number")
+        if not material_id:
+            return
+        try:
+            from app.storage.database import SessionLocal, Material
+            with SessionLocal() as db:
+                mat = db.query(Material).filter(Material.id == material_id).first()
+                if not mat or not mat.file_path or not os.path.exists(mat.file_path):
+                    return
+                self._on_subject_pdf_requested(mat.file_path)
+            if page_number and hasattr(self.pdf_viewer_widget, "go_to_page"):
+                self.pdf_viewer_widget.go_to_page(int(page_number))
+        except Exception as e:
+            print(f"[MainWindow] Citation click navigation error: {e}")
+
     def _on_canvas_tab_closed(self, index: int):
         if index == 0:
             return
@@ -2334,6 +2898,9 @@ class MainWindow(QMainWindow):
         self._show_or_update_tab(self.pdf_viewer_widget, tab_title)
 
     def _on_latex_ready(self, job_id, latex_code):
+        request = getattr(self, "_active_requests", {}).get("latex")
+        if not request or job_id != request.request_id or self._is_request_stale("latex", request):
+            return
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.finish_success("LaTeX Ready!")
         self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")
@@ -2343,11 +2910,18 @@ class MainWindow(QMainWindow):
         self._show_or_update_tab(self.latex_editor_widget, "Editable LaTeX")
 
     def _on_latex_status_updated(self, job_id, stage, progress):
+        request = getattr(self, "_active_requests", {}).get("latex")
+        if not request or job_id != request.request_id:
+            return
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.update_progress(stage, progress)
         self.ask_bar.input_field.setPlaceholderText(f"{stage} ({progress}%)")
         
     def _on_latex_pdf_ready(self, job_id, pdf_url, pdf_b64):
+        request = getattr(self, "_active_requests", {}).get("latex")
+        if not request or job_id != request.request_id or self._is_request_stale("latex", request):
+            return
+        self._complete_active_request("latex", job_id)
         if hasattr(self, 'progress_dialog') and self.progress_dialog.isVisible():
             self.progress_dialog.finish_success()
         self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")
@@ -2368,7 +2942,8 @@ class MainWindow(QMainWindow):
                 f.write(base64.b64decode(pdf_b64))
         else:
             try:
-                r = requests.get(pdf_url)
+                r = requests.get(pdf_url, timeout=15)
+                r.raise_for_status()
                 with open(save_path, "wb") as f:
                     f.write(r.content)
             except Exception as e:
@@ -2379,6 +2954,7 @@ class MainWindow(QMainWindow):
         self._show_or_update_tab(self.pdf_viewer_widget, f"PDF: {filename}")
 
     def _on_latex_failed(self, job_id, error_msg):
+        self._complete_active_request("latex", job_id)
         if hasattr(self, 'progress_dialog') and self.progress_dialog.isVisible():
             self.progress_dialog.finish_error(error_msg)
         self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")

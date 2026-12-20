@@ -16,37 +16,45 @@ ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-LOCAL_SERVER_URL = os.getenv("BACKEND_URL", f"http://localhost:{os.getenv('PORT', '8888')}")
-MODAL_ENDPOINT_URL = os.getenv("MODAL_URL", "https://dakshayaniramanesh--manim-app-generate.modal.run")
+try:
+    from backend.config import BACKEND_URL, MODAL_LATEX_GENERATE_URL, MODAL_LATEX_STATUS_URL
+except Exception:
+    BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
+    MODAL_LATEX_GENERATE_URL = os.getenv("MODAL_LATEX_GENERATE_URL", "")
+    MODAL_LATEX_STATUS_URL = os.getenv("MODAL_LATEX_STATUS_URL", "")
+LOCAL_SERVER_URL = BACKEND_URL.rstrip("/")
 
 
-def request_latex_generation(image_b64: str, template_type: str, mode: str = "study", classroom_action: str = "Solve Question") -> tuple[str, bool]:
+from shared.contracts.latex import LatexGenerationRequest, LatexGenerationMode, LatexSourceAnchor
+
+def request_latex_generation(request: LatexGenerationRequest) -> tuple[str, bool]:
     """
     Submits a LaTeX generation request.
     Returns (job_id, is_local_direct).
     """
-    job_id = f"latex_{uuid.uuid4().hex[:8]}"
+    job_id = request.request_id
 
     # 1. Try local HTTP server first
     try:
         resp = requests.post(
             f"{LOCAL_SERVER_URL}/generate_latex",
-            data={"image_b64": image_b64, "template_type": template_type, "mode": mode, "classroom_action": classroom_action},
-            timeout=1.5
+            json=request.model_dump(mode='json'),
+            timeout=2.0
         )
         if resp.status_code == 200:
             data = resp.json()
             return data.get("job_id", job_id), False
-    except Exception:
+    except Exception as e:
         pass
 
     # 2. Try Modal web endpoint if local server is not running
     try:
-        modal_url = MODAL_ENDPOINT_URL.replace("/generate", "/generate_latex")
+        if not MODAL_LATEX_GENERATE_URL:
+            raise RuntimeError("Modal LaTeX endpoint is not configured")
         resp = requests.post(
-            modal_url,
-            json={"job_id": job_id, "image_b64": image_b64, "template_type": template_type},
-            timeout=2.0
+            MODAL_LATEX_GENERATE_URL,
+            json=request.model_dump(mode='json'),
+            timeout=2.5
         )
         if resp.status_code in [200, 201, 202]:
             data = resp.json()
@@ -119,20 +127,13 @@ class LatexPollWorker(QThread):
 
     def __init__(
         self,
-        job_id: str,
-        image_b64: str = "",
-        template_type: str = "Homework",
-        mode: str = "study",
-        classroom_action: str = "Solve Question",
-        is_local_direct: bool = False,
+        request: LatexGenerationRequest,
+        is_local_direct: bool | None = False,
         parent=None
     ):
         super().__init__(parent)
-        self.job_id = job_id
-        self.image_b64 = image_b64
-        self.template_type = template_type
-        self.mode = mode
-        self.classroom_action = classroom_action
+        self.request = request
+        self.job_id = request.request_id
         self.is_local_direct = is_local_direct
         self._running = True
 
@@ -140,6 +141,14 @@ class LatexPollWorker(QThread):
         self._running = False
 
     def run(self):
+        # Submission belongs in the worker as well; probing HTTP backends must
+        # never freeze the PyQt event loop.
+        if self.is_local_direct is None:
+            try:
+                self.job_id, self.is_local_direct = request_latex_generation(self.request)
+            except Exception as exc:
+                self.pdf_failed.emit(self.job_id, f"Could not start LaTeX generation: {exc}")
+                return
         if self.is_local_direct:
             self._run_direct_local()
             return
@@ -234,10 +243,10 @@ class LatexPollWorker(QThread):
 
             job = LatexJob(
                 job_id=self.job_id,
-                image_b64=self.image_b64,
-                template_type=self.template_type,
-                mode=self.mode,
-                classroom_action=self.classroom_action
+                image_b64=self.request.image_b64,
+                template_type="Document" if self.request.mode == LatexGenerationMode.VIEWPORT_DOCUMENT else "Selection",
+                mode=self.request.mode.value,
+                classroom_action="Export LaTeX"
             )
 
             pipeline = LatexGenerationPipeline()
@@ -264,4 +273,3 @@ class LatexPollWorker(QThread):
         except Exception as e:
             import traceback
             self.pdf_failed.emit(self.job_id, f"In-process LaTeX generation error: {str(e)}\n{traceback.format_exc()}")
-

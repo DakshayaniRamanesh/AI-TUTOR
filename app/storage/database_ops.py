@@ -4,8 +4,11 @@ import datetime
 from typing import List, Optional
 from sqlalchemy.orm import joinedload
 
-# Assuming you rename databse.py to database.py
-from .database import SessionLocal, User, Subject, Notebook, Material, Video, ConceptNode, ConceptEdge, SubjectChunk
+from .database import (
+    SessionLocal, User, Subject, Notebook, Material, Video, 
+    ConceptNode, ConceptEdge, SubjectChunk, GraphEvidence, GraphLayout, GraphLayoutState
+)
+from app.services.knowledge.graph_reconciliation_service import GraphReconciliationService
 
 def get_or_create_user(username: str) -> User:
     """Gets an existing user by username, or creates them if they don't exist."""
@@ -76,52 +79,67 @@ def create_notebook(name: str, subject_id: Optional[str] = None, override_id: st
         return notebook
 
 def delete_subject(subject_id: str):
-    """Deletes a subject and all its related cascades (notebooks, etc) from the DB."""
+    """Deletes a subject and all its related cascades (notebooks, sessions, graph, materials) from the DB."""
     from sqlalchemy import text
-    from app.storage.notebook_storage import NotebookStorage
+    from .models.learning import LearningSession, ProblemAttempt, ReasoningStep, LearnerObservation, CanvasAnchorRecord, ValidationEvent
+
     with SessionLocal() as db:
-        # 1. Fetch notebook IDs to delete their files too
-        nb_ids = [r[0] for r in db.execute(
-            text("SELECT id FROM notebooks WHERE subject_id = :sid"),
-            {"sid": subject_id}
-        ).fetchall()]
+        subject = db.query(Subject).filter(Subject.id == subject_id).first()
+        if not subject:
+            return
 
-        # 2. Nullify references in learning_sessions
-        if nb_ids:
-            for n_id in nb_ids:
-                db.execute(text("UPDATE learning_sessions SET notebook_id = NULL WHERE notebook_id = :nid"), {"nid": n_id})
-        db.execute(text("UPDATE learning_sessions SET subject_id = NULL WHERE subject_id = :sid"), {"sid": subject_id})
+        # 1. Collect all notebooks belonging to this subject
+        notebook_ids = [row[0] for row in db.query(Notebook.id).filter(Notebook.subject_id == subject_id).all()]
 
-        # 3. Delete learner observations
-        db.execute(text("DELETE FROM learner_observations WHERE subject_id = :sid"), {"sid": subject_id})
+        # 2. Collect all learning sessions associated with this subject or its notebooks
+        session_filter = (LearningSession.subject_id == subject_id)
+        if notebook_ids:
+            session_filter = session_filter | (LearningSession.notebook_id.in_(notebook_ids))
+        session_ids = [row[0] for row in db.query(LearningSession.id).filter(session_filter).all()]
 
-        # 4. Delete graph evidence
-        db.execute(text("DELETE FROM graph_evidence WHERE subject_id = :sid"), {"sid": subject_id})
+        if session_ids:
+            attempt_ids = [row[0] for row in db.query(ProblemAttempt.id).filter(ProblemAttempt.learning_session_id.in_(session_ids)).all()]
+            if attempt_ids:
+                step_ids = [row[0] for row in db.query(ReasoningStep.id).filter(ReasoningStep.attempt_id.in_(attempt_ids)).all()]
+                if step_ids:
+                    db.query(CanvasAnchorRecord).filter(CanvasAnchorRecord.reasoning_step_id.in_(step_ids)).delete(synchronize_session=False)
+                    db.query(ValidationEvent).filter(ValidationEvent.reasoning_step_id.in_(step_ids)).delete(synchronize_session=False)
+                    for att_id in attempt_ids:
+                        db.execute(text("UPDATE reasoning_steps SET previous_step_id = NULL, replaces_step_id = NULL WHERE attempt_id = :att_id"), {"att_id": att_id})
+                    db.query(ReasoningStep).filter(ReasoningStep.attempt_id.in_(attempt_ids)).delete(synchronize_session=False)
+                db.query(ProblemAttempt).filter(ProblemAttempt.learning_session_id.in_(session_ids)).delete(synchronize_session=False)
+            db.query(LearningSession).filter(LearningSession.id.in_(session_ids)).delete(synchronize_session=False)
 
-        # 5. Delete concept edges and nodes
-        db.execute(text("DELETE FROM concept_edges WHERE subject_id = :sid"), {"sid": subject_id})
-        db.execute(text("DELETE FROM concept_nodes WHERE subject_id = :sid"), {"sid": subject_id})
+        # 3. Clean up learner observations
+        db.query(LearnerObservation).filter(LearnerObservation.subject_id == subject_id).delete(synchronize_session=False)
 
-        # 6. Delete subject chunks
-        db.execute(text("DELETE FROM subject_chunks WHERE subject_id = :sid"), {"sid": subject_id})
+        # 4. Clean up graph evidence, layouts, edges, and nodes
+        db.query(GraphEvidence).filter(GraphEvidence.subject_id == subject_id).delete(synchronize_session=False)
+        db.query(GraphLayout).filter(GraphLayout.scope_id == subject_id).delete(synchronize_session=False)
+        db.query(GraphLayoutState).filter(GraphLayoutState.scope_id == subject_id).delete(synchronize_session=False)
+        db.query(ConceptEdge).filter(ConceptEdge.subject_id == subject_id).delete(synchronize_session=False)
+        db.query(ConceptNode).filter(ConceptNode.subject_id == subject_id).delete(synchronize_session=False)
 
-        # 7. Delete materials and videos
-        db.execute(text("DELETE FROM materials WHERE subject_id = :sid"), {"sid": subject_id})
-        db.execute(text("DELETE FROM videos WHERE subject_id = :sid"), {"sid": subject_id})
+        # 5. Clean up subject_chunks (and FTS)
+        try:
+            db.execute(text("DELETE FROM subject_chunks_fts WHERE rowid IN (SELECT rowid FROM subject_chunks WHERE subject_id = :sid)"), {"sid": subject_id})
+        except Exception:
+            pass
+        db.query(SubjectChunk).filter(SubjectChunk.subject_id == subject_id).delete(synchronize_session=False)
 
-        # 8. Delete notebooks
-        db.execute(text("DELETE FROM notebooks WHERE subject_id = :sid"), {"sid": subject_id})
+        # 6. Clean up materials, videos, notebooks
+        db.query(Material).filter(Material.subject_id == subject_id).delete(synchronize_session=False)
+        db.query(Video).filter(Video.subject_id == subject_id).delete(synchronize_session=False)
+        db.query(Notebook).filter(Notebook.subject_id == subject_id).delete(synchronize_session=False)
 
-        # 9. Delete subject itself
-        db.execute(text("DELETE FROM subjects WHERE id = :sid"), {"sid": subject_id})
+        # 7. Finally delete the Subject
+        db.delete(subject)
         db.commit()
 
-        # 10. Clean up physical notebook files
-        for n_id in nb_ids:
-            try:
-                NotebookStorage.delete_notebook(n_id)
-            except Exception:
-                pass
+    # Preserve main branch cleanup after the database transaction succeeds.
+    from app.storage.notebook_storage import NotebookStorage
+    for notebook_id in notebook_ids:
+        NotebookStorage.delete_notebook(notebook_id)
 
 def add_material(subject_id: str, filename: str, file_path: str, resource_type: str = "PDF") -> Material:
     """Logs an uploaded PDF/document under a subject."""
@@ -144,14 +162,33 @@ def add_video(subject_id: str, title: str, video_url: str) -> Video:
 def delete_notebook_record(notebook_id: str):
     """Deletes a notebook record from the DB. Does NOT delete the JSON board file."""
     from sqlalchemy import text
+    from .models.learning import LearningSession, ProblemAttempt, ReasoningStep, CanvasAnchorRecord, ValidationEvent
+
     with SessionLocal() as db:
         db.execute(
             text("UPDATE learning_sessions SET notebook_id = NULL WHERE notebook_id = :nb_id"),
             {"nb_id": notebook_id}
         )
         nb = db.query(Notebook).filter(Notebook.id == notebook_id).first()
-        if nb:
-            db.delete(nb)
+        if not nb:
+            return
+
+        # Clean up learning sessions attached to this notebook
+        session_ids = [row[0] for row in db.query(LearningSession.id).filter(LearningSession.notebook_id == notebook_id).all()]
+        if session_ids:
+            attempt_ids = [row[0] for row in db.query(ProblemAttempt.id).filter(ProblemAttempt.learning_session_id.in_(session_ids)).all()]
+            if attempt_ids:
+                step_ids = [row[0] for row in db.query(ReasoningStep.id).filter(ReasoningStep.attempt_id.in_(attempt_ids)).all()]
+                if step_ids:
+                    db.query(CanvasAnchorRecord).filter(CanvasAnchorRecord.reasoning_step_id.in_(step_ids)).delete(synchronize_session=False)
+                    db.query(ValidationEvent).filter(ValidationEvent.reasoning_step_id.in_(step_ids)).delete(synchronize_session=False)
+                    for att_id in attempt_ids:
+                        db.execute(text("UPDATE reasoning_steps SET previous_step_id = NULL, replaces_step_id = NULL WHERE attempt_id = :att_id"), {"att_id": att_id})
+                    db.query(ReasoningStep).filter(ReasoningStep.attempt_id.in_(attempt_ids)).delete(synchronize_session=False)
+                db.query(ProblemAttempt).filter(ProblemAttempt.learning_session_id.in_(session_ids)).delete(synchronize_session=False)
+            db.query(LearningSession).filter(LearningSession.id.in_(session_ids)).delete(synchronize_session=False)
+
+        db.delete(nb)
         db.commit()
 
 def delete_material(material_id: str) -> Optional[str]:
@@ -172,8 +209,11 @@ def delete_material(material_id: str) -> Optional[str]:
         except Exception as e:
             print(f"[DB] Failed to delete vector points for material {material_id}: {e}")
             
-        db.execute(text("DELETE FROM graph_evidence WHERE material_id = :mid"), {"mid": material_id})
-        db.execute(text("DELETE FROM subject_chunks WHERE material_id = :mid"), {"mid": material_id})
+        try:
+            GraphReconciliationService().reconcile_material_graph(subject_id, material_id, [], [])
+        except Exception as e:
+            print(f"[DB] Failed to cleanup graph for material {material_id}: {e}")
+            
         db.delete(mat)
         db.commit()
         return path

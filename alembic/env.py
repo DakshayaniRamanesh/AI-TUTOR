@@ -25,9 +25,10 @@ import app.storage.models.learning # Ensure new models are loaded
 # for 'autogenerate' support
 target_metadata = Base.metadata
 
-# Set the SQLAlchemy URL dynamically
-engine = get_engine()
-config.set_main_option("sqlalchemy.url", str(engine.url))
+# Set the SQLAlchemy URL dynamically if not already explicitly provided (e.g., in tests)
+if not config.get_main_option("sqlalchemy.url") or config.get_main_option("sqlalchemy.url") in ("driver://user:pass@localhost/dbname", ""):
+    engine = get_engine()
+    config.set_main_option("sqlalchemy.url", str(engine.url))
 
 
 def run_migrations_offline() -> None:
@@ -48,19 +49,21 @@ def run_migrations_offline() -> None:
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
+        render_as_batch=True,
+        include_object=include_object
     )
 
     with context.begin_transaction():
         context.run_migrations()
 
 
+def include_object(object, name, type_, reflected, compare_to):
+    if type_ == "table" and ("_fts" in name or name.endswith("_fts")):
+        return False
+    return True
+
 def run_migrations_online() -> None:
-    """Run migrations in 'online' mode.
-
-    In this scenario we need to create an Engine
-    and associate a connection with the context.
-
-    """
+    """Run migrations in 'online' mode."""
     connectable = engine_from_config(
         config.get_section(config.config_ini_section, {}),
         prefix="sqlalchemy.",
@@ -69,7 +72,10 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection, 
+            target_metadata=target_metadata,
+            render_as_batch=True,
+            include_object=include_object
         )
 
         with context.begin_transaction():

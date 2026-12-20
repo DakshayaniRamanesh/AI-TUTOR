@@ -108,8 +108,6 @@ class CanvasScene(QGraphicsScene):
         self._auto_ai_timer = QTimer(self)
         self._auto_ai_timer.setSingleShot(True)
         self._auto_ai_timer.timeout.connect(self._on_auto_ai_timeout)
-        # Keep references to background OCR workers to prevent premature GC
-        self._ocr_workers: list = []
         self._ocr_in_flight = False
 
         # Collaboration state
@@ -119,8 +117,41 @@ class CanvasScene(QGraphicsScene):
         self._item_pos_before_drag: dict = {}
         self.notebook_id = None
 
+        import uuid
+        self._stable_board_id = str(uuid.uuid4())
+        self.revision = 1
+        self.scene_changed.connect(self._increment_revision)
+
+    def _increment_revision(self):
+        self.revision += 1
+
+    def get_revision(self) -> int:
+        return self.revision
+
+    def get_active_board_id(self) -> str:
+        return self.notebook_id or self._stable_board_id
+
     def set_notebook_id(self, notebook_id: str):
         self.notebook_id = notebook_id
+
+    def reset_context(self, notebook_id=None, clear_items: bool = False):
+        """Reset transient ink/OCR grouping when switching notebook/subject context."""
+        self._auto_ai_timer.stop()
+        self._auto_convert_timer.stop()
+        self._ocr_in_flight = False
+        self._recent_ink_strokes.clear()
+        from app.services.recognition.stroke_grouper import StrokeGrouper
+        self.stroke_grouper = StrokeGrouper()
+        self.notebook_id = notebook_id
+        if clear_items:
+            was_remote = self._is_remote_event
+            self._is_remote_event = True  # do not broadcast a destructive collaboration clear on navigation
+            try:
+                self.deactivate_active_shape()
+                self.clear()
+                self.clear_remote_cursors()
+            finally:
+                self._is_remote_event = was_remote
 
     def _on_theme_changed(self, theme_name: str):
         is_dark = theme_name == "dark"
@@ -776,7 +807,7 @@ class CanvasScene(QGraphicsScene):
             return False
 
         pressure = event.pressure() if hasattr(event, "pressure") else 1.0
-        timestamp = event.timestamp() if hasattr(event, "timestamp") else time.time()
+        timestamp = event.timestamp() if hasattr(event, "timestamp") else time.time() * 1000.0
 
         event_type = event.type()
         if event_type == event.Type.TabletPress:
@@ -903,7 +934,7 @@ class CanvasScene(QGraphicsScene):
                 x=rect.x(), y=rect.y(), w=rect.width(), h=rect.height(),
                 start_ts=start_ts, end_ts=end_ts
             )
-            self.stroke_grouper.add_stroke(stroke_data, board_id="canvas_board")
+            self.stroke_grouper.add_stroke(stroke_data, board_id=self.get_active_board_id())
             
             self._recent_ink_strokes.append(final_item)
             if self.auto_ai_enabled and not getattr(self, "_ocr_in_flight", False):
@@ -1230,9 +1261,9 @@ class CanvasScene(QGraphicsScene):
 
     def _on_auto_ai_timeout(self):
         """Fires in PenEcho Auto-AI mode after post-stroke delay."""
-        self.trigger_ai_on_dirty_ink()
+        self.trigger_ai_on_dirty_ink(is_auto_check=True)
 
-    def trigger_ai_on_dirty_ink(self, prompt: str = "") -> bool:
+    def trigger_ai_on_dirty_ink(self, prompt: str = "", is_auto_check: bool = False) -> bool:
         """Explicitly triggers PenEcho Feather AI on the latest ink strokes or selection."""
         import uuid
         from shared.contracts.recognition import RecognitionRequest
@@ -1274,7 +1305,7 @@ class CanvasScene(QGraphicsScene):
                     stroke_id=s.item_id, x=rect.x(), y=rect.y(), w=rect.width(), h=rect.height(),
                     start_ts=now_ms, end_ts=now_ms
                 ))
-            group = self.stroke_grouper.create_explicit_group(stroke_datas, board_id="canvas_board")
+            group = self.stroke_grouper.create_explicit_group(stroke_datas, board_id=self.get_active_board_id())
         else:
             group_id = self.stroke_grouper.active_group_id
             if group_id and group_id in self.stroke_grouper.groups:
@@ -1299,31 +1330,97 @@ class CanvasScene(QGraphicsScene):
 
         req = RecognitionRequest(
             request_id=str(uuid.uuid4()),
-            board_id="canvas_board",
-            notebook_id=None,
-            attempt_id=None,
+            board_id=self.get_active_board_id(),
+            notebook_id=self.notebook_id,
+            attempt_id=getattr(self.parent(), "current_attempt_id", None) if hasattr(self, "parent") and self.parent() else None,
+            canvas_revision=self.revision,
             group_id=group.id,
             group_revision=group.revision,
             source_stroke_ids=group.stroke_ids,
             group_bbox=group.bbox,
             image_b64=b64_img,
+            is_auto_check=is_auto_check,
         )
 
         self._ocr_in_flight = True
-        self._recent_ink_strokes.clear()
-        
+        # Consume only the submitted buffer entries. Scene ink remains intact,
+        # so retry is still possible by selecting it, while future recognition
+        # cannot accidentally include an older equation.
+        submitted_ids = set(group.stroke_ids)
+        self._recent_ink_strokes = [
+            stroke for stroke in self._recent_ink_strokes
+            if getattr(stroke, "item_id", None) not in submitted_ids
+        ]
         self.recognition_requested.emit(req, target_pos)
         return True
 
     def highlight_strokes_by_id(self, item_ids: list, is_error: bool = False):
         from PyQt6.QtGui import QColor, QPen
+        from PyQt6.QtWidgets import QGraphicsTextItem
+        from PyQt6.QtCore import QRectF
+
+        bounding_rect = QRectF()
+
         for item in self.items():
             if hasattr(item, "item_id") and item.item_id in item_ids:
                 if hasattr(item, "setPen"):
                     pen = item.pen()
-                    if is_error:
-                        pen.setColor(QColor("#f87171")) # Red warning
+                    # Do not modify original ink color permanently for mistakes as per requirements, 
+                    # but we can do a subtle highlight or leave it. We'll leave original color 
+                    # and rely purely on the issue marker UI as specified.
+                    # Restoring original color if it was changed before is complex without tracking, 
+                    # but to obey "never delete original handwriting", we add an explicit UI marker.
+                    pass
+                if hasattr(item, "sceneBoundingRect"):
+                    bounding_rect = bounding_rect.united(item.sceneBoundingRect())
+
+        if not bounding_rect.isEmpty():
+            from PyQt6.QtWidgets import QGraphicsItem
+            from PyQt6.QtGui import QPainter, QBrush
+            from PyQt6.QtCore import QRectF, Qt
+
+            # Remove old markers that overlap the bounding box
+            check_rect = bounding_rect.adjusted(-50, -50, 50, 50)
+            for item in self.items():
+                if item.__class__.__name__ == "IssueMarkerItem":
+                    if item.sceneBoundingRect().intersects(check_rect):
+                        self.removeItem(item)
+            
+            class IssueMarkerItem(QGraphicsItem):
+                def __init__(self, is_error: bool):
+                    super().__init__()
+                    self.is_error = is_error
+                    self.setZValue(100)
+                    
+                def boundingRect(self):
+                    return QRectF(-10, -10, 20, 20)
+                    
+                def paint(self, painter: QPainter, option, widget=None):
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+                    if self.is_error:
+                        # Amber outlined circle with exclamation mark
+                        painter.setPen(QPen(QColor("#d97706"), 2))
+                        painter.setBrush(QBrush(QColor(253, 230, 138, 100))) # Light amber fill
+                        painter.drawEllipse(-8, -8, 16, 16)
+                        
+                        painter.setPen(QPen(QColor("#d97706"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                        painter.drawLine(0, -4, 0, 2)
+                        painter.drawPoint(0, 5)
                     else:
-                        pen.setColor(QColor("#4ade80")) # Green success
-                    pen.setWidthF(pen.widthF() + 1.0)
-                    item.setPen(pen)
+                        # Muted green outlined check
+                        painter.setPen(QPen(QColor("#16a34a"), 2))
+                        painter.setBrush(QBrush(QColor(187, 247, 208, 100))) # Light green fill
+                        painter.drawEllipse(-8, -8, 16, 16)
+                        
+                        painter.setPen(QPen(QColor("#16a34a"), 2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                        painter.drawLine(-3, 0, -1, 3)
+                        painter.drawLine(-1, 3, 4, -3)
+
+            marker = IssueMarkerItem(is_error)
+            marker.setPos(bounding_rect.topRight() + QPointF(10, 0))
+            self.addItem(marker)
+            
+            # Fade out success markers after a few seconds
+            if not is_error:
+                from PyQt6.QtCore import QTimer
+                QTimer.singleShot(3000, lambda m=marker: (self.removeItem(m) if m.scene() else None))

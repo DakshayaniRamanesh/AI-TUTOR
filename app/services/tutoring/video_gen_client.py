@@ -11,7 +11,9 @@ import os
 import sys
 import uuid
 import requests
+from typing import Optional
 from PyQt6.QtCore import QThread, pyqtSignal
+from shared.contracts.video import VideoGenerationRequest
 
 ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 if ROOT_DIR not in sys.path:
@@ -48,95 +50,83 @@ def _get_active_server() -> str:
 
 
 def request_video_generation(
-    selected_text: str,
-    pdf_path: str = None,
-    page_range: str = "",
-    emphasis_note: str = "",
-    output_type: str = "video",
-    subject_id: str = "",
-    selection_payload: dict | None = None,
+    request: Optional[VideoGenerationRequest] = None,
+    *,
+    selected_text: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    selection_payload: Optional[dict] = None,
+    notebook_id: Optional[str] = None,
+    user_instruction: Optional[str] = None,
+    **kwargs
 ) -> str:
-    job_id = f"job_{uuid.uuid4().hex[:8]}"
-    selection_payload = selection_payload or {}
+    """Queue a request immediately; network submission happens in the poll worker."""
+    if request is None:
+        goal = (selected_text or user_instruction or "").strip() or "Explain the selected content."
+        request = VideoGenerationRequest(
+            request_id=f"job_{uuid.uuid4().hex[:8]}",
+            explanation_goal=goal,
+            recognized_content=selected_text or "",
+            subject_id=subject_id or None,
+            notebook_id=notebook_id or None,
+            selection_payload=selection_payload,
+            **{k: v for k, v in kwargs.items() if hasattr(VideoGenerationRequest, k)}
+        )
 
+    job_id = request.request_id
     _PENDING_JOBS[job_id] = {
-        "prompt": selected_text,
-        "pdf_path": pdf_path,
-        "page_range": page_range,
-        "emphasis_note": emphasis_note,
-        "output_type": output_type,
-        "subject_id": subject_id,
-        "selection_payload": selection_payload,
-        "is_local_direct": True
+        "prompt": request.explanation_goal,
+        "subject_id": request.subject_id,
+        "pdf_path": request.pdf_path,
+        "page_range": request.page_range,
+        "emphasis_note": request.emphasis_note,
+        "output_type": request.output_type,
+        "selection_payload": request.selection_payload,
+        "is_local_direct": True,
+        "needs_submit": True,
+        "request_payload": request.model_dump(mode="json"),
     }
+    return job_id
 
-    # 1. Try local server
+
+def _submit_video_request(job_id: str, job_info: dict) -> tuple[str, dict]:
+    payload = job_info["request_payload"]
     for server_url in LOCAL_SERVERS:
         try:
-            files = None
-            file_handle = None
-            if pdf_path and os.path.exists(pdf_path):
-                file_handle = open(pdf_path, "rb")
-                files = {"pdf": file_handle}
-            try:
-                resp = requests.post(
-                    f"{server_url}/generate",
-                    data={
-                        "prompt": selected_text,
-                        "page_range": page_range,
-                        "emphasis_note": emphasis_note,
-                        "output_type": output_type,
-                        "subject_id": subject_id,
-                        "selection_json": json.dumps(selection_payload, separators=(",", ":")),
-                    },
-                    files=files,
-                    timeout=2.5,
-                )
-            finally:
-                if file_handle:
-                    file_handle.close()
+            resp = requests.post(
+                f"{server_url}/generate",
+                json=payload,
+                timeout=2.5,
+            )
             if resp.status_code in [200, 201, 202]:
                 data = resp.json()
                 ret_id = data.get("job_id", job_id)
-                _PENDING_JOBS[ret_id] = _PENDING_JOBS.get(job_id, {})
-                _PENDING_JOBS[ret_id]["is_local_direct"] = False
-                _PENDING_JOBS[ret_id]["server_url"] = server_url
-                return ret_id
+                job_info.update(is_local_direct=False, needs_submit=False, server_url=server_url,
+                                status_url=data.get("status_url") or f"{server_url}/status/{ret_id}")
+                _PENDING_JOBS[ret_id] = job_info
+                return ret_id, job_info
         except Exception:
             continue
 
-    # 2. Try Modal Cloud fallback
     try:
-        pdf_b64 = ""
-        if pdf_path and os.path.exists(pdf_path):
-            with open(pdf_path, "rb") as f:
-                pdf_b64 = base64.b64encode(f.read()).decode("ascii")
         resp = requests.post(
             MODAL_VIDEO_GENERATE_URL,
-            json={
-                "user_prompt": selected_text,
-                "pdf_path": "", 
-                "document_text": pdf_b64,
-                "page_range": page_range,
-                "emphasis_note": emphasis_note,
-                "output_type": output_type,
-                "subject_id": subject_id,
-                "board_selection": selection_payload,
-            },
+            json=payload,
             timeout=3.5,
         )
         if resp.status_code in [200, 201, 202]:
             data = resp.json()
             ret_id = data.get("job_id", job_id)
-            _PENDING_JOBS[ret_id] = _PENDING_JOBS.get(job_id, {})
-            _PENDING_JOBS[ret_id]["is_local_direct"] = False
-            _PENDING_JOBS[ret_id]["server_url"] = MODAL_ENDPOINT_URL
-            return ret_id
+            job_info.update(is_local_direct=False, needs_submit=False,
+                            status_url=data.get("status_url") or f"{MODAL_VIDEO_STATUS_URL.rstrip('/')}/{ret_id}")
+            _PENDING_JOBS[ret_id] = job_info
+            return ret_id, job_info
     except Exception:
         pass
+    job_info["needs_submit"] = False
+    return job_id, job_info
 
-    # No backend server running: will run in-process directly in worker
-    return job_id
+
+_ACTIVE_WORKERS = set()
 
 
 class ManimVideoPollWorker(QThread):
@@ -147,15 +137,29 @@ class ManimVideoPollWorker(QThread):
     video_failed = pyqtSignal(str, str)
 
     def __init__(self, job_id: str, prompt: str, parent=None):
-        super().__init__(parent)
+        # Always initialize with parent=None: QThreads must never be owned by QWidgets
+        super().__init__(None)
         self.job_id = job_id
         self.prompt = prompt
         self._running = True
+        _ACTIVE_WORKERS.add(self)
+        self.finished.connect(self._on_worker_finished)
+
+    def _on_worker_finished(self):
+        _ACTIVE_WORKERS.discard(self)
+        self.deleteLater()
+
+    def stop(self):
+        self._running = False
 
     def run(self):
         job_info = _PENDING_JOBS.get(self.job_id, {})
+        if job_info.get("needs_submit"):
+            self.status_updated.emit(self.job_id, "Connecting to Video Engine...", 5)
+            self.job_id, job_info = _submit_video_request(self.job_id, job_info)
         is_direct = job_info.get("is_local_direct", True)
         server_url = job_info.get("server_url") or _get_active_server()
+        status_url = job_info.get("status_url")
 
         # If no backend server responded at startup, execute the pipeline directly in-process
         if is_direct:
@@ -168,7 +172,7 @@ class ManimVideoPollWorker(QThread):
             attempts += 1
             self.msleep(1500)
             try:
-                r = requests.get(f"{server_url}/status/{self.job_id}", timeout=2.5)
+                r = requests.get(status_url or f"{server_url}/status/{self.job_id}", timeout=2.5)
                 if r.status_code == 200:
                     data = r.json()
                     status = data.get("status", "processing")
@@ -208,7 +212,7 @@ class ManimVideoPollWorker(QThread):
 
             self.status_updated.emit(self.job_id, "Understanding your material...", 20)
 
-            from backend.video_generation.models import VideoJob, JobStatus
+            from backend.video_generation.models import VideoJob, JobStatus, BoardSelection
             from backend.video_generation.graph import VideoGenerationPipeline
 
             prompt_text = self.prompt or job_info.get("prompt", "")
@@ -221,7 +225,7 @@ class ManimVideoPollWorker(QThread):
                 emphasis_note=job_info.get("emphasis_note") or None,
                 output_type=job_info.get("output_type", "video"),
                 subject_id=job_info.get("subject_id") or None,
-                board_selection=job_info.get("selection_payload") or {}
+                board_selection=BoardSelection.from_dict(job_info.get("selection_payload"))
             )
 
             self.status_updated.emit(self.job_id, "Structuring explanation & presentation...", 45)
@@ -240,4 +244,3 @@ class ManimVideoPollWorker(QThread):
             self.video_ready.emit(self.job_id, final_job.video_path)
         except Exception as e:
             self.video_failed.emit(self.job_id, f"Video generation failed: {e}")
-

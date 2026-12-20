@@ -7,6 +7,9 @@ from backend.workspace.pdf_hierarchical_parser import PdfHierarchicalParser
 from app.services.document.image_extraction import ImageExtractionAdapter
 from app.storage.database_ops import update_material_status, replace_subject_chunks
 from backend.workspace.subject_vector_store import SubjectVectorStore
+from app.services.knowledge.graph_extraction_service import KnowledgeGraphExtractionService
+from app.services.knowledge.graph_reconciliation_service import GraphReconciliationService
+from app.services.knowledge.semantic_graph_extractor import SemanticGraphExtractor
 
 
 class SubjectIngestionService:
@@ -46,9 +49,19 @@ class SubjectIngestionService:
             file_size = os.path.getsize(file_path)
             content_hash = self._compute_hash(file_path)
 
-            # Check if unchanged (unless forced)
-            # In real system, we'd read DB here to check old hash, but we just always update for safety if forced
-            # Or we let DB caller decide `force_reindex`
+            if not force_reindex:
+                from app.storage.database import get_session_factory, Material
+                with get_session_factory()() as session:
+                    existing = session.query(Material).filter_by(id=material_id).first()
+                    if (existing and existing.content_hash == content_hash and
+                            existing.ingestion_status in ("READY", "PARTIAL")):
+                        return {
+                            "status": existing.ingestion_status,
+                            "material_id": material_id,
+                            "chunks_extracted": existing.chunk_count or 0,
+                            "chunks_vectorized": 0,
+                            "unchanged": True,
+                        }
             
             update_material_status(material_id, "EXTRACTING", content_hash=content_hash, file_size=file_size)
             
@@ -108,6 +121,37 @@ class SubjectIngestionService:
                     status = "PARTIAL"
 
             update_material_status(material_id, status, chunk_count=len(db_chunks), last_indexed_at=datetime.datetime.utcnow())
+            
+            # --- Graph Extraction ---
+            try:
+                if cancel_check and cancel_check():
+                    raise Exception("Cancelled before graph extraction")
+
+                from app.storage.database import get_session_factory, Material
+                with get_session_factory()() as session:
+                    mat = session.query(Material).filter_by(id=material_id).first()
+                    if not mat or mat.content_hash != content_hash:
+                        print("Stale material build detected, aborting graph extraction.")
+                        raise Exception("Stale build")
+                        
+                graph_service = KnowledgeGraphExtractionService()
+                snapshot = graph_service.extract_structural_graph(subject_id, material_id)
+                
+                # Semantic Concept & Edge Extraction
+                sem_nodes, sem_edges = SemanticGraphExtractor().extract_semantic_graph(subject_id, material_id, db_chunks)
+                snapshot.nodes.extend(sem_nodes)
+                snapshot.edges.extend(sem_edges)
+                
+                # Stale check before applying
+                with get_session_factory()() as session:
+                    mat = session.query(Material).filter_by(id=material_id).first()
+                    if not mat or mat.content_hash != content_hash:
+                        raise Exception("Stale build detected right before reconciliation.")
+
+                GraphReconciliationService().reconcile_material_graph(subject_id, material_id, snapshot.nodes, snapshot.edges)
+            except Exception as graph_err:
+                # Don't fail the whole ingestion if graph extraction fails
+                print(f"Graph extraction failed: {graph_err}")
 
             return {
                 "status": status,
