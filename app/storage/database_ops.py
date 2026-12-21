@@ -44,7 +44,7 @@ def get_user_subjects(user_id: str) -> List[Subject]:
             joinedload(Subject.notebooks),
             joinedload(Subject.materials),
             joinedload(Subject.videos)
-        ).filter(Subject.user_id == user_id).all()
+        ).filter(Subject.user_id == user_id, Subject.archived_at.is_(None)).all()
 
 def get_subject_details(subject_id: str, owner_id: Optional[str] = None) -> Optional[Subject]:
     """Fetches a subject and ALL its related items (notebooks, materials, videos) in one go."""
@@ -56,7 +56,7 @@ def get_subject_details(subject_id: str, owner_id: Optional[str] = None) -> Opti
             joinedload(Subject.videos),
             joinedload(Subject.concept_nodes),
             joinedload(Subject.concept_edges)
-        ).filter(Subject.id == subject_id)
+        ).filter(Subject.id == subject_id, Subject.archived_at.is_(None))
         if owner_id is not None:
             query = query.filter(Subject.user_id == owner_id)
         return query.first()
@@ -68,6 +68,9 @@ def create_notebook(name: str, subject_id: Optional[str] = None, override_id: st
     and skips creating a JSON file (NotebookStorage already did it).
     """
     with SessionLocal() as db:
+        if subject_id is not None and db.query(Subject.id).filter(
+                Subject.id == subject_id, Subject.archived_at.is_(None)).first() is None:
+            raise ValueError("This subject is not available.")
         nb_id = override_id or uuid.uuid4().hex
         notebook = Notebook(id=nb_id, name=name, subject_id=subject_id)
         db.add(notebook)
@@ -95,6 +98,9 @@ def save_desktop_notebook(notebook_id, name, items, subject_id, *, create=False)
     from .notebook_storage import NotebookStorage
 
     with SessionLocal.begin() as db:
+        if subject_id is not None and db.query(Subject.id).filter(
+                Subject.id == subject_id, Subject.archived_at.is_(None)).first() is None:
+            raise ValueError("This subject is not available.")
         notebook = db.get(Notebook, notebook_id)
         if notebook is None:
             if not create:
@@ -107,6 +113,19 @@ def save_desktop_notebook(notebook_id, name, items, subject_id, *, create=False)
         notebook.updated_at = datetime.datetime.utcnow()
         db.flush()
         NotebookStorage.save_notebook(notebook_id, name, items, subject_id=subject_id)
+
+
+def archived_notebook_ids():
+    with SessionLocal() as db:
+        return {row[0] for row in db.query(Notebook.id)
+                .join(Subject, Subject.id == Notebook.subject_id)
+                .filter(Subject.archived_at.is_not(None))}
+
+
+def notebook_is_quarantined(notebook_id):
+    with SessionLocal() as db:
+        return db.query(Notebook.id).join(Subject, Subject.id == Notebook.subject_id).filter(
+            Notebook.id == notebook_id, Subject.archived_at.is_not(None)).first() is not None
 
 
 def owned_standalone_notebook_ids(actor_id):
@@ -130,7 +149,7 @@ def delete_subject(subject_id: str):
     from .models.learning import LearningSession, ProblemAttempt, ReasoningStep, LearnerObservation, CanvasAnchorRecord, ValidationEvent
 
     with SessionLocal() as db:
-        subject = db.query(Subject).filter(Subject.id == subject_id).first()
+        subject = db.query(Subject).filter(Subject.id == subject_id, Subject.archived_at.is_(None)).first()
         if not subject:
             return
 
@@ -351,7 +370,17 @@ def bootstrap_db():
     from alembic import command
     import os
     
-    # Locate alembic.ini from the project root
+    # The owned transport requires a staged, explicitly upgraded database.
+    if any(os.environ.get(key) == "local-api" for key in (
+            "KESTREL_WORKSPACE_TRANSPORT", "KESTREL_TUTOR_TRANSPORT", "KESTREL_MEDIA_TRANSPORT")):
+        from sqlalchemy import inspect
+        with SessionLocal() as db:
+            columns = {column["name"] for column in inspect(db.get_bind()).get_columns("subjects")}
+        if "archived_at" not in columns:
+            raise RuntimeError("Upgrade the configured local database explicitly before opening owned mode.")
+        return
+
+    # Locate alembic.ini from the project root for unchanged legacy startup.
     _BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
     alembic_cfg = Config(os.path.join(_BASE_DIR, 'alembic.ini'))
     

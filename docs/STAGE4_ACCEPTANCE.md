@@ -6,6 +6,24 @@ Do not add or replace models, remove existing provider-dependent paths, or
 count injected generation as feature verification: it verifies transport only.
 This decision does not waive interactive desktop or visual acceptance.
 
+## Recoverable deletion checkpoint
+
+Guarded Windows native: used the existing Resources confirmation to delete
+an indexed synthetic PDF, then the existing Options confirmation to remove
+a subject containing a synthetic notebook. The PDF disappeared; SQLite
+confirmed its lexical/FTS rows and managed file were removed. The subject
+left the desktop list, with its original notebook metadata and JSON intact.
+The real localhost restore endpoint returned 204 for the exact deletion
+receipt. No real files or learning data were used.
+
+Focused guarded suite: 58 passed across owned subject, resource, indexing,
+graph and media tests plus migration/persistence foundation. It covered
+shared graph evidence, interrupted cleanup replay, active media/tutor
+fencing, old receipt replays, and explicit migration of synthetic older data.
+Previously unmapped legacy indexed files remain protected; deletion is exact
+for managed lexical PDFs and subject deletion is an explicitly recoverable
+quarantine, not secure erasure. See [contract notes](STAGE4_CONTRACT_CHANGES.md).
+
 ## Explicit PDF indexing and graph build checkpoint
 
 Starting source: `68499d4cd0408f98f9865584820e18761818f52c`. The explicit

@@ -756,7 +756,7 @@ class SubjectDetailView(QWidget):
 
     def _on_delete_subject(self):
         if not self.current_subject_id: return
-        prompt = ("Delete this empty subject? Subjects with data cannot be deleted in local API mode."
+        prompt = ("Delete this subject from the workspace? Its files and history will be retained for recovery."
                   if self.workspace is not None else "Delete this subject and ALL its data?")
         reply = QMessageBox.question(self, "Delete Subject", prompt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:

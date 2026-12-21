@@ -22,7 +22,9 @@ def create_local_workspace_app():
     engine = get_engine()
     if engine.url.get_backend_name() != 'sqlite' or Path(engine.url.database).resolve() != path:
         raise RuntimeError('Start a fresh process with the requested workspace database configuration.')
-    if not inspect(engine).has_table('workspace_requests'):
+    schema = inspect(engine)
+    if not schema.has_table('workspace_requests') or 'archived_at' not in {
+            column['name'] for column in schema.get_columns('subjects')}:
         raise RuntimeError('The workspace schema is not ready; migrate a disposable database explicitly.')
     from backend.application.owned_workspace import OwnedWorkspace
     from backend.api.v1 import create_app

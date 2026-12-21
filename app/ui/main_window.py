@@ -2256,6 +2256,11 @@ class MainWindow(QMainWindow):
         self._on_load_notebook_requested(notebook_id)
 
     def _on_load_notebook_requested(self, notebook_id: str):
+        from app.storage.database_ops import notebook_is_quarantined
+
+        if notebook_is_quarantined(notebook_id):
+            QMessageBox.warning(self, "Notebook unavailable", "This notebook belongs to a deleted subject.")
+            return
         if not self._finish_pending_notebook_save():
             return
         try:

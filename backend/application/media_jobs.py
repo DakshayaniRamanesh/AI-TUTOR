@@ -44,7 +44,7 @@ class MediaJobs:
 
         def check(subject_id):
             subject = db.get(Subject, subject_id)
-            if subject is None or subject.user_id != self.actor:
+            if subject is None or subject.user_id != self.actor or subject.archived_at is not None:
                 raise MediaJobError("not_found")
 
         subject = payload.get("subject_id")

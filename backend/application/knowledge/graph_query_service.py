@@ -46,7 +46,7 @@ class GraphQueryService:
     def get_subject_snapshot(self, subject_id: str, *, actor_id=None) -> GraphSnapshot:
         with self.session_factory() as session:
             bounded = actor_id is not None
-            subjects = session.query(Subject).filter(Subject.id == subject_id)
+            subjects = session.query(Subject).filter(Subject.id == subject_id, Subject.archived_at.is_(None))
             if bounded:
                 subjects = subjects.filter(Subject.user_id == actor_id)
             subject = subjects.first()
@@ -155,7 +155,7 @@ class GraphQueryService:
     def get_global_snapshot(self, *, actor_id=None) -> GraphSnapshot:
         with self.session_factory() as session:
             bounded = actor_id is not None
-            scoped_subjects = session.query(Subject)
+            scoped_subjects = session.query(Subject).filter(Subject.archived_at.is_(None))
             if bounded:
                 scoped_subjects = scoped_subjects.filter(Subject.user_id == actor_id).order_by(Subject.id).limit(GLOBAL_NODE_CAP)
             subjects = scoped_subjects.all()

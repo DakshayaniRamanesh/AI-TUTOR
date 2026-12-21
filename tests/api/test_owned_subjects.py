@@ -78,15 +78,30 @@ def test_mutations_resolve_actor_and_share_durable_retry_identity(subjects):
         assert restarted.post('/api/v1/subjects',json=p).json()['code'] == 'SUBJECT_REMOVED'
 
 
-def test_subject_with_resources_is_not_deleted(subjects):
+def test_populated_subject_is_quarantined_without_erasing_its_evidence(subjects):
     api, _, factory = subjects
-    reply = api.request('DELETE','/api/v1/subjects/a',json={'request_id':'unsafe'})
-    assert reply.status_code == 409 and reply.json()['code'] == 'SUBJECT_NOT_EMPTY'
+    reply = api.request('DELETE','/api/v1/subjects/a',json={'request_id':'delete-1'})
+    assert reply.status_code == 204, reply.text
+    assert api.get('/api/v1/subjects/a').status_code == 404
+    assert api.get('/api/v1/subjects/a/resources').status_code == 404
+    assert api.get('/api/v1/subjects/a/graph').status_code == 404
+    assert api.get('/api/v1/subjects/a/search').status_code in {404, 405}
+    assert {n['subject_id'] for n in api.get('/api/v1/graph').json()['nodes']} == {'c'}
     foreign = api.request('DELETE','/api/v1/subjects/b',json={'request_id':'unsafe'})
     missing = api.request('DELETE','/api/v1/subjects/missing',json={'request_id':'unsafe'})
     assert foreign.status_code == missing.status_code == 404 and foreign.json() == missing.json()
     with factory() as db:
-        assert db.get(Subject,'a') and db.get(Subject,'b') and db.get(Material,'material')
+        assert db.get(Subject,'a').archived_at is not None and db.get(Subject,'b').archived_at is None
+        assert db.get(Material,'material')
+    restore = {'request_id':'restore-1','deletion_request_id':'delete-1'}
+    assert api.post('/api/v1/subjects/a/restore',json=restore).status_code == 204
+    assert api.get('/api/v1/subjects/a').json()['material_count'] == 1
+    assert api.request('DELETE','/api/v1/subjects/a',json={'request_id':'delete-1'}).status_code == 204
+    assert api.get('/api/v1/subjects/a').status_code == 200
+    assert api.request('DELETE','/api/v1/subjects/a',json={'request_id':'delete-2'}).status_code == 204
+    assert api.post('/api/v1/subjects/a/restore',json=restore).status_code == 204  # historical replay
+    assert api.get('/api/v1/subjects/a').status_code == 404
+    assert api.post('/api/v1/subjects/a/restore',json={**restore,'request_id':'new-old'}).json()['code'] == 'ARCHIVE_CHANGED'
 
 
 def test_failure_before_commit_rolls_back_both_receipt_and_subject(subjects, monkeypatch):
@@ -180,3 +195,40 @@ def test_subject_desktop_retry_after_lost_reply_keeps_the_request_id(subjects, m
     with factory() as db:
         assert db.get(Subject,retry['id']).name == 'Same promise'
         assert len(list(db.scalars(select(Subject).where(Subject.name == 'Same promise')))) == 1
+
+def test_subject_quarantine_refuses_active_media_and_keeps_notebook_and_scope(subjects):
+    import json
+    from backend.infrastructure.persistence.database import Notebook
+    from backend.infrastructure.persistence.media_jobs import MediaJob
+
+    api, _, factory = subjects
+    with factory.begin() as db:
+        db.add(Notebook(id='archive-nb', name='Preserved notebook', subject_id='a'))
+        db.add(MediaJob(id='media', actor_id='actor', request_id='media-submit', kind='compilation',
+                        target='local', fingerprint='fixture', payload=json.dumps({'notebook_id':'archive-nb'}),
+                        state='RUNNING', created_at='fixture', updated_at='fixture'))
+    delete = {'request_id':'delete-retry'}
+    response = api.request('DELETE','/api/v1/subjects/a',json=delete)
+    assert response.status_code == 409 and response.json()['code'] == 'DELETION_BLOCKED_BY_WORK'
+    with factory.begin() as db:
+        db.get(MediaJob,'media').state = 'SUCCEEDED'
+    assert api.request('DELETE','/api/v1/subjects/a',json=delete).status_code == 204
+    with factory() as db:
+        assert db.get(Notebook,'archive-nb').subject_id == 'a'
+        assert db.get(MediaJob,'media').state == 'SUCCEEDED'
+    assert api.post('/api/v1/subjects/a/search',json={'query':'example'}).status_code == 404
+
+
+def test_subject_quarantine_retries_after_execution_lock_releases(subjects):
+    from pathlib import Path
+    from shared.local_file_lock import exclusive_file_lock
+
+    api, _, factory = subjects
+    with factory() as db:
+        path = Path(db.get_bind().url.database)
+    body = {'request_id':'locked-archive'}
+    with exclusive_file_lock(Path(str(path) + '.tutor-execution.lock')):
+        response = api.request('DELETE','/api/v1/subjects/a',json=body)
+    assert response.status_code == 409 and response.json()['code'] == 'DELETION_BLOCKED_BY_WORK'
+    assert api.get('/api/v1/subjects/a').status_code == 200
+    assert api.request('DELETE','/api/v1/subjects/a',json=body).status_code == 204

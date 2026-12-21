@@ -59,6 +59,8 @@ class WorkspaceClient:
                 specific = {
                     'RESOURCE_CLEANUP_PENDING':'Metadata is deleted. Retry the same deletion to finish removing its file.',
                     'RESOURCE_HAS_DERIVATIVES':'Indexed resources need the existing cleanup workflow.',
+                    'DELETION_BLOCKED_BY_WORK':'Resolve active or uncertain work before deleting.',
+                    'RESOURCE_EVIDENCE_CONFLICT':'The resource could not be safely deleted because its evidence is inconsistent.',
                     'SUBJECT_NOT_EMPTY':'This subject has dependent records and was not deleted.',
                     'ARTIFACT_UNMANAGED':'This older file is not managed by the local workspace API.',
                     'ARTIFACT_MISSING':'The stored file is missing.',

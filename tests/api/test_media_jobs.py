@@ -4,7 +4,7 @@ from threading import Barrier
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import create_engine, inspect
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker
 
 from backend.application.media_jobs import MediaJobError, MediaJobs
@@ -22,7 +22,9 @@ def sessions(tmp_path):
     try:
         with factory.begin() as db:
             db.add_all([User(id="a", username="actor a"), User(id="b", username="actor b")])
-            db.add_all([Subject(id="sa", user_id="a", name="a"), Subject(id="sb", user_id="b", name="b")])
+            db.flush()
+            # Seed the historical schema without the current ORM's archive column.
+            db.execute(text("INSERT INTO subjects (id, user_id, name) VALUES ('sa','a','a'), ('sb','b','b')"))
             db.add(Notebook(id="board", subject_id="sa"))
         assert not inspect(engine).has_table("media_jobs")
         command.upgrade(config, "head")

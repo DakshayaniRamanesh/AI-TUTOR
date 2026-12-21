@@ -585,7 +585,11 @@ class NotebooksPanel(QWidget):
                          if nb.get("id") in allowed and nb.get("subject_id") is None]
         else:
             folders = [f for f in NotebookStorage.get_folders() if f.get('parent_id') == self._current_folder_id]
-            notebooks = [nb for nb in NotebookStorage.get_index() if nb.get('folder_id') == self._current_folder_id]
+            from app.storage.database_ops import archived_notebook_ids
+
+            hidden = archived_notebook_ids()
+            notebooks = [nb for nb in NotebookStorage.get_index()
+                         if nb.get('folder_id') == self._current_folder_id and nb.get('id') not in hidden]
 
         c = ThemeManager.instance().get_colors()
 

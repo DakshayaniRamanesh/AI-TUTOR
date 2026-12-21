@@ -162,3 +162,43 @@ def test_parser_drift_refuses_to_replace_existing_evidence(migrated, monkeypatch
     assert reply.status_code == 409 and reply.json()['code'] == 'GRAPH_REBUILD_REQUIRED'
     after = api.get('/api/v1/subjects/c/graph').json()
     assert after['nodes'] == before['nodes'] and after['edges'] == before['edges']
+
+def test_indexed_delete_removes_only_mine_and_can_retry_file_cleanup(migrated, monkeypatch):
+    from pathlib import Path
+    from backend.infrastructure.persistence.database import GraphEvidence
+
+    api, service, factory = migrated
+    first = send(api, hierarchy_pdf(), name='First.pdf', mime='application/pdf').json()
+    other = send(api, hierarchy_pdf(), key='second-file', name='Second.pdf', mime='application/pdf').json()
+    for i, item in enumerate((first, other)):
+        assert api.post(BASE + '/' + item['id'] + '/index', json={'request_id': f'build-{i}'}).status_code == 200
+    before = api.get('/api/v1/subjects/c/graph').json()
+    shared = next(n for n in before['nodes'] if n['display_name'] == 'First.pdf')
+    with factory.begin() as db:
+        evidence = db.scalars(select(GraphEvidence).where(GraphEvidence.material_id == other['id'])).first()
+        db.add(GraphEvidence(id='second-file-shared-evidence', subject_id='c', material_id=other['id'],
+                             chunk_id=evidence.chunk_id, node_id=shared['id'], page_number=1,
+                             extraction_method='OFFLINE_STRUCTURAL'))
+    assert api.request('DELETE', '/api/v1/subjects/b/resources/' + first['id'],
+                       json={'request_id': 'foreign'}).status_code == 404
+    target = BASE + '/' + first['id']
+    file = service.root / 'workspace-materials' / (first['id'] + '.pdf')
+    real_unlink = Path.unlink
+
+    def interrupted(path, *args, **kwargs):
+        if path == file:
+            raise PermissionError('synthetic Windows file lock')
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'unlink', interrupted)
+    response = api.request('DELETE', target, json={'request_id': 'delete-indexed'})
+    assert response.status_code == 409 and response.json()['code'] == 'RESOURCE_CLEANUP_PENDING'
+    assert file.is_file() and api.get(target).status_code == 404
+    search = api.post('/api/v1/subjects/c/search', json={'query': 'chlorophyll'}).json()['items']
+    assert search and {hit['material_id'] for hit in search} == {other['id']}
+    graph = api.get('/api/v1/subjects/c/graph').json()
+    shared = next(n for n in graph['nodes'] if n['id'] == shared['id'])
+    assert [ev['material_id'] for ev in shared['evidence']] == [other['id']]
+    monkeypatch.setattr(Path, 'unlink', real_unlink)
+    assert api.request('DELETE', target, json={'request_id': 'delete-indexed'}).status_code == 204
+    assert not file.exists() and api.get(BASE + '/' + other['id'] + '/content').status_code == 200

@@ -12,6 +12,7 @@ from shared.contracts.owned_workspace import ResourcePage, ResourceSummary
 
 from .material_artifacts import MAX_UPLOAD, MIME_EXTENSIONS, artifact_root, managed_path, read_bounded
 from .owned_workspace import WorkspaceError
+from .workspace_deletion import has_active_media, remove_indexed_pdf_derivatives, tutor_delete_guard
 
 
 class OwnedResources:
@@ -137,27 +138,44 @@ class OwnedResources:
             return row.filename, row.mime_type, data
 
     def delete(self, subject_id, material_id, payload):
+        with tutor_delete_guard(self.workspace):
+            return self._delete(subject_id, material_id, payload)
+
+    def _delete(self, subject_id, material_id, payload):
+        digest = None
         with self.workspace.Session() as db:
             self.workspace._begin_write(db)
-            self._authorize(db, subject_id)
+            self.workspace._authorize_actor(db)
             value = {'subject_id':subject_id, 'material_id':material_id}
             prior = self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value)
             if prior:
                 # Receipt retains the exact extension for retrying file cleanup.
-                extension = Path(prior.target_id).suffix
+                recorded, _, digest = prior.target_id.partition('#')
+                extension = Path(recorded).suffix
                 path = managed_path(artifact_root(self.workspace.root), material_id, extension)
+                if recorded != path.name:
+                    raise WorkspaceError(409, 'RESOURCE_EVIDENCE_CONFLICT', 'The deletion receipt does not match its artifact.')
             else:
+                self.workspace._subject(db, subject_id)
                 row = self._resource(db, subject_id, material_id)
-                if (row.ingestion_status != 'STORED' or row.chunk_count
-                        or db.scalar(select(SubjectChunk.id).where(SubjectChunk.material_id == material_id).limit(1))
-                        or db.scalar(select(GraphEvidence.id).where(GraphEvidence.material_id == material_id).limit(1))):
-                    raise WorkspaceError(409,'RESOURCE_HAS_DERIVATIVES',
-                                         'Indexed or derived resources require a separate deletion workflow.')
+                if has_active_media(db, self.workspace.actor, material_id=material_id):
+                    raise WorkspaceError(409, 'DELETION_BLOCKED_BY_WORK', 'Resolve the active or uncertain media job first.')
+                indexed = (row.ingestion_status != 'STORED' or row.chunk_count
+                           or db.scalar(select(SubjectChunk.id).where(SubjectChunk.material_id == material_id).limit(1))
+                           or db.scalar(select(GraphEvidence.id).where(GraphEvidence.material_id == material_id).limit(1)))
+                if indexed:
+                    remove_indexed_pdf_derivatives(db, self.workspace.actor, row)
                 path = self._path(row)
-                self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value, path.name)
+                digest = row.content_hash
+                self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value, path.name + '#' + (digest or ''))
                 db.delete(row)
                 db.commit()
         try:
+            if digest and path.is_file():
+                with path.open('rb') as stream:
+                    if hashlib.sha256(stream.read(MAX_UPLOAD + 1)).hexdigest() != digest:
+                        raise WorkspaceError(409, 'RESOURCE_CLEANUP_PENDING',
+                                             'The file no longer matches the deletion plan; it was not removed.')
             path.unlink(missing_ok=True)
         except OSError as error:
             raise WorkspaceError(409,'RESOURCE_CLEANUP_PENDING',

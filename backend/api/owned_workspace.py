@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse, Response
 
 from backend.application.owned_workspace import WorkspaceError
 from .v1 import _require_local_origin
-from shared.contracts.owned_workspace import CreateSubject, LayoutMutation, SearchRequest, SearchResults, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
+from shared.contracts.owned_workspace import CreateSubject, LayoutMutation, RestoreSubject, SearchRequest, SearchResults, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
 
 
 def register_workspace_routes(app, service, require_json):
@@ -34,7 +34,12 @@ def register_workspace_routes(app, service, require_json):
     @app.delete('/api/v1/subjects/{subject_id}', status_code=204,
                 dependencies=[Depends(require_json)])
     def delete(subject_id: WorkspaceId, payload: SubjectMutation):
-        result = call(service.delete_empty_subject, subject_id, payload)
+        result = call(service.delete_subject, subject_id, payload)
+        return Response(status_code=204) if result is None else result
+
+    @app.post('/api/v1/subjects/{subject_id}/restore', status_code=204, dependencies=[Depends(require_json)])
+    def restore(subject_id: WorkspaceId, payload: RestoreSubject):
+        result = call(service.restore_subject, subject_id, payload)
         return Response(status_code=204) if result is None else result
 
     from .owned_resources import register_resource_routes

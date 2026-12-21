@@ -52,3 +52,46 @@ replacement under a different filename keeps the old evidence independently
 available. No OCR, embeddings, provider initialization or read-time graph
 generation occurs. The old PDF index receipt is not treated as authorization
 to rerun work; an explicit fresh Index/Reindex is required for new graph rows.
+
+## Recoverable subject deletion and indexed PDF cleanup
+
+`DELETE /api/v1/subjects/{subject_id}` with `{"request_id":"delete-subject-1"}`
+still returns 204 for success. It now quarantines the subject rather than
+deleting the only copies of notebook JSON/index entries, history, receipts,
+jobs, material artifacts, graph, or vector data. Those stores retain their
+original identities and contents. Owned lists, search, graph and notebook
+navigation no longer expose the subject; new scoped tutor/media work is
+rejected. Approved in-progress/unresolved tutor or media work prevents
+quarantine (`409 DELETION_BLOCKED_BY_WORK`). This is not permanent erasure
+or a claim that bytes were purged; recovered content uses the original IDs.
+
+Explicit recovery (local operator API, no new view):
+`POST /api/v1/subjects/{subject_id}/restore` with
+`{"request_id":"restore-subject-1","deletion_request_id":"delete-subject-1"}`
+returns 204. A different/older deletion cannot unquarantine a newer
+generation; it receives `409 ARCHIVE_CHANGED`. Same-request replays report
+the original operation without mutating newer state. Old permanently
+deleted subjects from pre-quarantine versions cannot be reconstructed.
+The restore route does not accept filenames or arbitrary filesystem paths.
+
+Owned lexical-only PDF deletion keeps the existing DELETE route and request
+shape. A transaction removes the material, its FTS-covered chunks and its
+graph evidence; shared nodes/edges with remaining evidence survive, while
+orphaned generated structure and its positions are cleaned. The receipt
+records the exact server-managed filename and byte digest. If the file
+cannot be removed, the response is `409 RESOURCE_CLEANUP_PENDING`; repeat
+the same request ID after fixing the file condition. A replacement with
+different bytes is never removed. No API undelete for individual permanently
+deleted files. Restore individual resources from a reviewed backup if needed.
+Unmanaged/legacy artifacts and derivatives of unknown vector provenance keep
+their explicit restriction; this operation never guesses their source paths
+or initializes a vector provider. Active/uncertain jobs remain protected.
+
+Apply additive `e6f7a8b9c0d1` explicitly before using owned mode. New owned
+launches verify the schema and do not migrate it automatically. The migration
+cannot downgrade while subjects are quarantined. The legacy direct bootstrap
+path remains unchanged. Executable fixtures:
+`tests/api/test_owned_subjects.py`,
+`tests/api/test_owned_indexing.py::test_indexed_delete_removes_only_mine_and_can_retry_file_cleanup`,
+and `tests/api/test_owned_resources.py`. The independently tested indexing
+checkpoint preceding this slice was `621156f6a31ec9d0ea18164e6c1226d3b1384c5a`.

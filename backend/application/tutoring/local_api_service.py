@@ -99,7 +99,8 @@ class LocalTutorService:
                 raise TutorScopeError()
             if notebook.subject_id:
                 subject = db.get(Subject, notebook.subject_id)
-                if subject is None or subject.user_id != self.actor:
+                if (subject is None or subject.user_id != self.actor
+                        or (require_active and subject.archived_at is not None)):
                     raise TutorScopeError()
             if require_active and (session.status != SessionStatus.ACTIVE or attempt.status != AttemptStatus.IN_PROGRESS):
                 raise TutorRevisionError()
@@ -174,6 +175,7 @@ class LocalTutorService:
         with self._requests:
             try:
                 with exclusive_file_lock(self._execution_lock):
+                    self._authorize(request)
                     return self._process_request(request)
             except FileLockError:
                 raise TutorRequestStateError('REQUEST_PENDING') from None

@@ -13,6 +13,10 @@ class SubjectMutation(BaseModel):
     request_id: WorkspaceId
 
 
+class RestoreSubject(SubjectMutation):
+    deletion_request_id: WorkspaceId
+
+
 class CreateSubject(SubjectMutation):
     name: SubjectName
 

@@ -51,6 +51,7 @@ class Subject(Base):
     user_id = Column(String, ForeignKey("users.id"), nullable=False)
     name = Column(String, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
+    archived_at = Column(DateTime, nullable=True)
 
     user = relationship("User", back_populates="subjects")
     notebooks = relationship("Notebook", back_populates="subject", cascade="all, delete-orphan")

@@ -15,7 +15,8 @@ def new_subject(db, user_id, name):
 
 
 def owned_subject(db, actor, subject_id):
-    return db.scalar(select(Subject).where(Subject.user_id == actor, Subject.id == subject_id))
+    return db.scalar(select(Subject).where(Subject.user_id == actor, Subject.id == subject_id,
+                                           Subject.archived_at.is_(None)))
 
 
 def summarize_subjects(db, subjects):
