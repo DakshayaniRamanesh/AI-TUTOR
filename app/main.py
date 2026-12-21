@@ -83,6 +83,12 @@ def main():
 
         _splash_ref = splash   # keep C++ object alive until we no longer need it
 
+        def _show_main_window(window):
+            window.show()
+            # Startup has a splash-to-main-window gap, but after the main
+            # window appears Qt must exit when the final window is closed.
+            q_app.setQuitOnLastWindowClosed(True)
+
         def _on_imports_ready():
             """Called on the MAIN THREAD via Qt signal — safe to build widgets."""
             thread.quit()
@@ -96,7 +102,7 @@ def main():
             except RuntimeError:
                 splash_gone = True
             if splash_gone:
-                w.show()
+                _show_main_window(w)
 
         def _on_failed(msg: str):
             print(f"[Fatal Loader Error]\n{msg}", file=sys.stderr)
@@ -113,7 +119,7 @@ def main():
         def _on_splash_finished():
             """Splash fade-out done — show window if loader already finished."""
             if window_ref:
-                window_ref[0].show()
+                _show_main_window(window_ref[0])
             # else: window not ready yet — _on_imports_ready will call .show()
 
         splash.finished.connect(_on_splash_finished)

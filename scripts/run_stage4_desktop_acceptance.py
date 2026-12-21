@@ -4,6 +4,8 @@ This is a test launcher, not a sandbox for arbitrary input. Native system librar
 are not intercepted by Python. Only reviewed local Git commands are permitted as children.
 """
 from pathlib import Path
+from contextlib import nullcontext
+import json
 import os
 import runpy
 import shutil
@@ -14,7 +16,7 @@ import tempfile
 import sysconfig
 
 
-def _install_notebook_smoke():
+def _install_notebook_smoke(restart_root=None, *, reopen=False):
     """Exercise the real MainWindow in Qt's offscreen test platform."""
     import traceback
     from PyQt6 import QtCore, QtTest, QtWidgets
@@ -38,22 +40,34 @@ def _install_notebook_smoke():
                     from app.ui.items.sticky_note import StickyNote
                     title = "Synthetic Stage 4 notebook"
                     marker = "Acceptance: notebook survives reopening"
-                    QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
-                    assert main._current_notebook_id is None
-                    main.scene.addItem(StickyNote(text=marker))
-                    original = QtWidgets.QInputDialog.getText
-                    QtWidgets.QInputDialog.getText = lambda *args, **kwargs: (title, True)
-                    try:
+                    if reopen:
+                        expected = json.loads((restart_root / "expected.json").read_text())
+                        board_id, title = expected["id"], expected["title"]
+                        assert main._current_notebook_id is None
+                    else:
+                        QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
+                        assert main._current_notebook_id is None
+                        main.scene.addItem(StickyNote(text=marker))
+                        original = QtWidgets.QInputDialog.getText
+                        QtWidgets.QInputDialog.getText = lambda *args, **kwargs: (title, True)
+                        try:
+                            main._on_toolbar_save()
+                        finally:
+                            QtWidgets.QInputDialog.getText = original
+                        board_id = main._current_notebook_id
+                        assert board_id and main.lbl_save_status.text() == "Saved"
+                        title = "Renamed synthetic Stage 4 notebook"
+                        main.title_edit.setFocus()
+                        main.title_edit.setText(title)
                         main._on_toolbar_save()
-                    finally:
-                        QtWidgets.QInputDialog.getText = original
-                    board_id = main._current_notebook_id
-                    assert board_id and main.lbl_save_status.text() == "Saved"
-                    # Leave the saved scene before reopening through visible navigation.
-                    main._on_canvas_back_clicked()
-                    QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
-                    assert main._current_notebook_id is None
-                    assert not any(item.get("text") == marker for item in main.scene.to_dict_list())
+                        assert main._current_notebook_id == board_id and main.lbl_save_status.text() == "Saved"
+                        if restart_root is not None:
+                            (restart_root / "expected.json").write_text(json.dumps({"id": board_id, "title": title}))
+                        # Leave the saved scene before reopening through visible navigation.
+                        main._on_canvas_back_clicked()
+                        QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
+                        assert main._current_notebook_id is None
+                        assert not any(item.get("text") == marker for item in main.scene.to_dict_list())
                     QtTest.QTest.mouseClick(main._sidebar_btn_map["notebooks"], QtCore.Qt.MouseButton.LeftButton)
                     QtTest.QTest.mouseClick(main.subjects_list_view.btn_standalone, QtCore.Qt.MouseButton.LeftButton)
                     assert main.main_stack.currentWidget() is main.notebooks_panel
@@ -65,7 +79,11 @@ def _install_notebook_smoke():
                     assert main._current_notebook_id == board_id
                     assert main.current_board.title == title
                     assert any(item.get("text") == marker for item in main.scene.to_dict_list())
-                    print("Qt notebook round trip passed: new canvas, real save, leave, visible standalone list, reopen.", flush=True)
+                    if reopen:
+                        print(f"Fresh desktop process reopened the same standalone notebook {board_id} and its saved note.",
+                              flush=True)
+                    else:
+                        print("Qt notebook round trip passed: new canvas, real save, leave, visible standalone list, reopen.", flush=True)
                     title_edit = main.title_edit
                     toolbar = title_edit.parentWidget()
                     long_title = "Stage 4 Unicode title | " + "A" * 120 + " தமிழ் "
@@ -89,7 +107,9 @@ def _install_notebook_smoke():
                     traceback.print_exc()
                     self.exit(1)
                 else:
-                    self.exit(0)
+                    assert self.quitOnLastWindowClosed()
+                    QtCore.QTimer.singleShot(4000, lambda: self.exit(1))
+                    main.close()
 
             timer.timeout.connect(check)
             timer.start()
@@ -98,7 +118,7 @@ def _install_notebook_smoke():
     QtWidgets.QApplication = AcceptanceApplication
 
 
-def launch(mode):
+def launch(mode, restart_root=None, *, reopen=False):
     import faulthandler
     faulthandler.enable()
     repo = Path(__file__).resolve().parents[1]
@@ -128,11 +148,13 @@ def launch(mode):
 
     socket.socket.connect = guard
     socket.socket.connect_ex = deny
-    with tempfile.TemporaryDirectory(prefix="kestrel-native-accept-") as tmp:
+    directory = (nullcontext(str(restart_root)) if restart_root is not None
+                 else tempfile.TemporaryDirectory(prefix="kestrel-native-accept-"))
+    with directory as tmp:
         root = Path(tmp).resolve()
         private_git = root / "git_notes_repo"
         no_hooks = root / "no-hooks"
-        no_hooks.mkdir()
+        no_hooks.mkdir(exist_ok=True)
         allowed = {"init", "branch", "status", "log", "add", "commit",
                    "diff", "show", "tag", "rev-list", "reset", "checkout"}
 
@@ -175,7 +197,7 @@ def launch(mode):
                 # The notebook test does not exercise vectors; avoid leaving an embedded
                 # Qdrant SQLite file open across Windows temporary-directory cleanup.
                 os.environ.update(QT_QPA_PLATFORM="offscreen", QDRANT_URL=":memory:")
-                _install_notebook_smoke()
+                _install_notebook_smoke(restart_root, reopen=reopen)
             # Calling the real entry point exercises the splash, bootstrap and MainWindow.
             runpy.run_path(str(repo / "app" / "main.py"), run_name="__main__")
         finally:
@@ -183,11 +205,47 @@ def launch(mode):
             if crash_log.is_file():
                 print(crash_log.read_text(encoding="utf-8"), file=sys.stderr, flush=True)
             os.chdir(previous_cwd)
+            vectors = sys.modules.get("backend.infrastructure.retrieval.subject_vector_store")
+            if vectors is not None:
+                # The legacy desktop shares this embedded client until process exit.
+                # Release the disposable directory before TemporaryDirectory cleans it.
+                client = vectors._LOCAL_PERSISTENT_CLIENTS.pop(str(root / "qdrant"), None)
+                if client is not None:
+                    client.close()
             get_engine().dispose()
+
+
+def _cold_restart_smoke():
+    from uuid import uuid4
+    with tempfile.TemporaryDirectory(prefix="kestrel-notebook-restart-") as tmp:
+        root = Path(tmp).resolve()
+        marker = uuid4().hex
+        (root / "acceptance-marker").write_text(marker)
+        for stage in ("save", "reopen"):
+            subprocess.run([sys.executable, str(Path(__file__).resolve()),
+                            "--restart-pass", stage, str(root), marker],
+                           check=True, timeout=60)
 
 
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--notebook-smoke", action="store_true", help="Offscreen notebook save/reopen test.")
-    launch("notebook-smoke" if parser.parse_args().notebook_smoke else "direct")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--notebook-smoke", action="store_true", help="Offscreen notebook save/reopen test.")
+    tests.add_argument("--cold-restart-smoke", action="store_true", help="Save and reopen in fresh processes.")
+    tests.add_argument("--restart-pass", nargs=3, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.cold_restart_smoke:
+        _cold_restart_smoke()
+    elif args.restart_pass:
+        stage, supplied, marker = args.restart_pass
+        root = Path(supplied).resolve()
+        if (stage not in {"save", "reopen"} or Path(supplied) != root
+                or root.parent != Path(tempfile.gettempdir()).resolve()
+                or not root.name.startswith("kestrel-notebook-restart-")
+                or not (root / "acceptance-marker").is_file()
+                or (root / "acceptance-marker").read_text() != marker):
+            parser.error("Restart passes require the parent-created disposable fixture.")
+        launch("notebook-smoke", root, reopen=stage == "reopen")
+    else:
+        launch("notebook-smoke" if args.notebook_smoke else "direct")

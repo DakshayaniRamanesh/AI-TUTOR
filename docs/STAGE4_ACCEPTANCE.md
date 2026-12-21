@@ -16,8 +16,8 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 
 | Workflow/gate | Expected existing behavior | Evidence required | Current status | Blocker or limit |
 | --- | --- | --- | --- | --- |
-| Normal desktop launch | Splash then existing home window | Native window, disposable store, no production config | Verified with real local execution | Guarded Windows process opened the real Kestrel window; native controls and screenshots were inspected after the window became available. |
-| Notebook save/reopen | Persist and reopen the same board | Interactive round trip, plus storage checks | Verified for subject notebooks with native Windows input and visual inspection | The named subject notebook reopened from Subjects with its saved stroke. A standalone canvas also showed Saved, but a visible route to reopen it was not established. No closed-app replay. |
+| Normal desktop launch and close | Splash, existing home window, then process exit after close | Native window, disposable store, no production config | Verified with real local execution | Restored Qt's quit-on-last-window behavior after the main window first appears. The native test process exited and its disposable fixture cleaned up. |
+| Notebook save/reopen | Persist and reopen the same board | Interactive round trip, plus storage checks | Verified for standalone and subject notebooks; fresh process checked offscreen | Standalone notebooks now open from Subjects → Standalone notebooks. The live walkthrough retained the saved stroke, and a second Qt process retained the same notebook ID and content. |
 | Direct and opt-in tutor | Direct remains default; opt-in Check Step/Auto Check/Ask/Explain use same local scope | Canonical result and persistence checks, live loopback, desktop comparison | Verified with real local execution for loopback Check Step, Ask and Explain; other dispatch covered by tests | No native direct/opt-in side-by-side exercise. |
 | Interrupted tutor request | Resume original identity; do not reopen uncertain work | Durable status and abandonment/late-delivery checks | Verified by API/recovery regressions with controlled synthetic conditions | No interactive abandonment demonstration. |
 | Subjects/resources, search, graph, history | Owned subject and resource actions, lexical retrieval, graph reads/layout, read-only history | Real loopback against SQLite plus scoping tests | Verified with real local execution | Does not establish indexing, populated deletion or native UI parity. |
@@ -26,7 +26,7 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 | Handwriting to LaTeX | Send canvas selection to existing TeX editor and optional PDF | Real offline recognition and interactive editor state | Verified with injected executor/mock only | The current OCR agent uses Groq or Gemini. Existing recognition is unchanged and unverified; a new offline recognizer is excluded. |
 | LaTeX compilation | Preview/export PDF via owned job | Real compiler, verified content and failure, editor consumes output | Verified with real local execution of a fixed fixture | Does not approve arbitrary TeX compilation as a public or automatic executor. |
 | Media interruption and artifacts | No rerun after lost reply or uncertain execution; owner-scoped content | Replay/range on real output, controlled restart/cancel/foreign artifact tests | Verified with real local replay/byte ranges; injected process-interruption and cancellation tests | Did not kill FFmpeg or Tectonic mid-render; no interactive reconnect/cancel check. |
-| Visual parity | Preserve existing styling, layout and presentation | Current screenshots plus authoritative comparable baseline | Partially verified; parity still open | Native home, canvas, subject and dark/light screenshots inspected. At 1280×800, the notebook title clipped its first characters and the dark view retained light toolbar and footer sections. No approved historical captures were available to determine regression versus existing design. |
+| Visual parity | Preserve existing styling, layout and presentation | Current screenshots plus authoritative comparable baseline | Partially verified; parity still open | Native light/dark captures at 1280×800 now show the start of the long title; offscreen 900×600 kept visible controls within the viewport. The existing mixed dark/light chrome was not redesigned. No approved comparable baseline was available. |
 | Remote auth, Kotlin, release, deployment | No expansion in this checkpoint | History and diff review | Outside agreed scope | Local actor binding is not authentication. |
 
 ## Native Windows walkthrough
@@ -40,7 +40,45 @@ back to Subjects, and reopened with Continue notebook. The title and saved
 stroke were visible. The canvas switched to dark and back to light without
 losing the stroke. Native screenshots were viewed at 1280×800; this was a
 current-state inspection, not a comparison to a historical reference.
-No provider-dependent controls were exercised.
+No provider-dependent controls were exercised. The initial close probe exposed a
+lifecycle bug: the window disappeared while the process stayed alive. After
+the splash hands off to the main window, Qt now exits when the last window
+closes. Windows verification confirmed the isolated test process exited.
+
+## Standalone and title fixes
+
+Reproduced the missing navigation against the guarded Windows fixture:
+`nb_1797848692782` was present in the index, its board JSON, and SQLite,
+with a null subject in both stores and two serialized items. Saving had
+worked; the bookmark rail led to Subjects and did not expose Saved Notebooks.
+The existing Subjects screen now links to the existing notebook list in
+open-only mode. It lists standalone IDs corroborated by the actor's persisted
+learning session, without assigning a subject or attempting to repair legacy
+orphans. Subject-specific navigation is unchanged.
+
+Desktop saves flush SQL metadata before writing the canonical JSON/index.
+They display Saved after those operations succeed. Failed first saves retain
+the draft's ID for the retry; the stores are not atomically committed as one unit,
+and partial files remain evidence rather than being silently removed.
+Navigation finishes pending writes for the active notebook before replacing
+the canvas. Explicit save captures edits even if the title field still has focus.
+
+The fixed-width QLineEdit had displayed the tail of long titles because
+updating its contents left the cursor at the end. The revised editor shows
+the title from the beginning when opened or leaving edit mode, preserves
+normal caret movement while editing, and exposes the full title in its
+tooltip and accessibility description. The size hint keeps 180 px where
+available and shrinks to 72 px at the minimum width instead of pushing other
+controls out. Native 1280×800 observations in both themes confirmed the
+prefix and saved stroke on reopen. Automated Qt checks covered 1280×800 and
+900×600 in both themes, with no visible toolbar controls outside the window.
+Short, spaced, unbroken and non-ASCII titles passed focused widget tests.
+
+Historical context: [AI-TUTOR PR #4, August 2026](https://github.com/DakshayaniRamanesh/AI-TUTOR/pull/4)
+documents incomplete theme application in the older UI. It is not an approved
+or comparable visual acceptance baseline. A title-clipping before screenshot
+and current after views were inspected during the native sessions; they are
+not committed as a historical design reference.
 
 ## Real executors and safety boundaries
 
@@ -98,22 +136,35 @@ a remote/default bundle.
 python scripts/smoke_real_local_media.py --ffmpeg $ffmpeg --tectonic $tectonic --bundle $localBundle --widgets
 python scripts/run_stage4_desktop_acceptance.py
 python scripts/run_stage4_desktop_acceptance.py --notebook-smoke
+python scripts/run_stage4_desktop_acceptance.py --cold-restart-smoke
+python scripts/run_stage4_offline.py -q tests/integration/test_standalone_desktop_notebooks.py tests/integration/test_notebook_reconciliation.py tests/integration/test_persistence_foundation.py tests/integration/test_stage4_acceptance_paths.py
 python scripts/smoke_local_tutor_transport.py
 python scripts/smoke_owned_workspace.py
 python scripts/smoke_owned_media.py
 python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api app/tests/test_theme_and_latex_editor.py backend/tests/test_latex_parser.py
 python scripts/run_stage4_offline.py -q tests/integration/test_stage4_acceptance_paths.py tests/integration/test_history_safety.py tests/integration/test_persistence_compatibility.py tests/integration/test_persistence_foundation.py tests/integration/test_persistence_paths.py tests/integration/test_desktop_guidance_dispatch.py tests/integration/test_desktop_service_workers.py tests/integration/test_tutor_response_context.py
+python scripts/run_stage4_offline.py -q tests/integration/test_json_recovery.py tests/integration/test_persistence_paths.py tests/integration/test_tutor_response_context.py tests/integration/test_desktop_service_workers.py tests/integration/test_history_safety.py
 python scripts/run_stage4_offline.py -q tests/test_graph_contracts.py tests/test_graph_orphan_resilience.py
 python scripts/run_stage4_offline.py -q --confcutdir=backend/tests backend/tests/test_video_pipeline.py::TestSceneTemplateLibrary
 python scripts/run_stage4_offline.py -q --confcutdir=tests/reasoning tests/reasoning tests/contracts
 ```
 
-The offscreen notebook smoke exited 0: new canvas, real save and reload with
-the same notebook ID, title and sticky note. The vector store was in memory
+The cold-restart notebook smoke exited 0 after a real first save, a rename
+and second save under the same ID, then reopening in a fresh Qt process
+through the visible Standalone notebooks controls. The restarted fixture
+retained its ID, title and sticky note. The vector store was in memory
 for this test only. The FFmpeg and Tectonic smoke with existing Qt widgets
 also exited 0 on the scope-confirmation rerun.
 
-All three existing localhost smokes exited 0. Their media smoke uses an injected
+This checkpoint reran the API/editor/parser suite (169 passed), reasoning/contracts
+(70 passed and 2 existing strict xfails), and focused persistence/reconciliation
+(12 passed). A separate recovery/configuration/desktop/history run passed 34
+tests; the isolated graph suite passed 6. The native notebook flow and fresh-process Qt smoke were separate
+from those counts. The fixed local FFmpeg/Tectonic smoke again exited 0,
+including actual Qt playback, preview and export.
+
+All three existing localhost smokes exited 0 again: local tutor, owned workspace
+and owned media with its separate injected compiler. Their media smoke uses an injected
 compiler, unlike the new real-executable smoke. Selected test groups observed
 165 API/editor/parser, 38 integration, 6 isolated graph, 5 template and
 70 reasoning/contracts passes; the latter still has 2 strict expected failures:

@@ -28,3 +28,19 @@ Intentional notebook deletion removes its `.bak` as well as its primary, so back
 The writer avoids in-place truncation and has tested exception paths for serialization, fsync and replace failures. It serializes operations inside one process. It does not provide a transaction across SQL, board JSON and index files, a multi-process lock, an fsync of the directory, a guarantee against every power-loss/filesystem failure or a full history archive. A process killed before cleanup can leave ignored temporary files.
 
 If a board replacement succeeds but index replacement fails, save reports failure while the new board and previous index remain readable. An interrupted creation can still leave an unindexed board or a SQL/JSON mismatch. Cross-store inspection/reconciliation, transaction policy and concurrent/idempotent history handling remain subsequent work. Do not infer that a successful single-file recovery repairs all related stores.
+
+
+## Desktop standalone notebooks
+
+Use **Subjects → Standalone notebooks → Open**. The existing Saved Notebooks
+view shows local standalone boards associated with the current desktop actor's
+persisted learning sessions. It is an open-only list; rename the board while
+editing it and save normally. Subject notebooks continue to be reopened from
+their subject. A notebook without unambiguous local metadata and ownership
+evidence is not automatically repaired or assigned to a subject.
+
+Desktop save updates SQLite metadata and the canonical JSON/index together as
+far as the existing separate stores permit. If a step fails, the UI does not
+report Saved. A first-save retry reuses the pending ID in the open draft.
+A failure can leave partially written files for inspection; there is no
+cross-store atomicity or new schema migration.
