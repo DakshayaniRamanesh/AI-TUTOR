@@ -1,0 +1,3 @@
+-r requirements-api.txt
+SQLAlchemy>=2,<3
+qdrant-client

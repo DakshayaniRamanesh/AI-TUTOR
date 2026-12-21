@@ -1,0 +1,97 @@
+"""Typed local tutor route; loaded only by an explicit tutor composition."""
+from typing import Literal, Union, Optional
+
+from fastapi import Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from backend.application.tutoring.local_api_service import TutorScopeError, TutorRevisionError, TutorInputError, TutorProviderError, TutorRequestStateError
+from shared.contracts.common import StableId
+from shared.contracts.context import ContextRequest, ContextScope
+from shared.contracts.tutoring import TutorResponse
+from .v1 import ErrorResponse
+
+
+class LocalTutorRequest(ContextRequest):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    user_id: StableId
+    notebook_id: StableId
+    session_id: StableId
+    attempt_id: StableId
+    canvas_revision: int = Field(ge=0)
+    scope: ContextScope = Field(default=ContextScope.SELECTION, strict=False)
+    tutor_mode: Literal['CHECK_STEP', 'AUTO_CHECK', 'HINT', 'EXPLAIN', 'ASK'] = 'CHECK_STEP'
+    snapshot_id: Optional[StableId] = None
+
+
+class SnapshotPublication(LocalTutorRequest):
+    expected_snapshot_id: Optional[StableId] = None
+
+
+class SnapshotState(BaseModel):
+    snapshot_id: Optional[StableId]
+    canvas_revision: Optional[int]
+
+
+class LocalTutorResponse(TutorResponse):
+    snapshot_id: Optional[StableId] = None
+
+
+class TutorAPIError(BaseModel):
+    code: str
+    detail: str
+    request_id: str
+    retryable: bool = False
+
+
+def register_tutor_route(app, service, require_local_json):
+    def failure(status, code, detail, request_id):
+        body = TutorAPIError(code=code, detail=detail, request_id=request_id)
+        return JSONResponse(status_code=status, content=body.model_dump())
+
+    def error_reply(error, request_id):
+        if isinstance(error, TutorScopeError):
+            return failure(403, 'CONTEXT_FORBIDDEN', 'Request is outside the configured local user context.', request_id)
+        if isinstance(error, TutorInputError):
+            return failure(422, 'INVALID_TUTOR_REQUEST', 'Invalid tutor request context.', request_id)
+        code = getattr(error, 'code', None)
+        if isinstance(error, TutorProviderError) or (code or '').startswith('PROVIDER_'):
+            return failure(503, code or 'PROVIDER_FAILED', 'The requested tutor provider operation is unavailable.', request_id)
+        if isinstance(error, TutorRevisionError) or code == 'CONTEXT_CONFLICT':
+            return failure(409, 'CONTEXT_CONFLICT', 'Request conflicts with stored reasoning or revision context.', request_id)
+        if code == 'REQUEST_PENDING':
+            return failure(409, code, 'A prior operation is unresolved; it will not be executed again automatically.', request_id)
+        return failure(500, 'TUTOR_INTERNAL_ERROR', 'Tutoring could not be completed.', request_id)
+
+    @app.post('/api/v1/boards/snapshots/current', response_model=SnapshotState,
+        dependencies=[Depends(require_local_json)])
+    def current_snapshot(payload: LocalTutorRequest):
+        try:
+            return service.current_snapshot(payload)
+        except Exception as error:
+            return error_reply(error, payload.request_id)
+
+    @app.post('/api/v1/boards/snapshots', response_model=SnapshotState,
+        dependencies=[Depends(require_local_json)])
+    def publish_snapshot(payload: SnapshotPublication):
+        try:
+            return service.publish_snapshot(payload, payload.expected_snapshot_id)
+        except Exception as error:
+            return error_reply(error, payload.request_id)
+
+    @app.post('/api/v1/tutor', response_model=LocalTutorResponse,
+        dependencies=[Depends(require_local_json)],
+        responses={
+            403: {'model': Union[TutorAPIError, ErrorResponse]},
+            409: {'model': TutorAPIError},
+            415: {'model': ErrorResponse},
+            422: {'model': Union[TutorAPIError, ErrorResponse]},
+            500: {'model': TutorAPIError},
+            503: {'model': TutorAPIError},
+        })
+    def tutor(payload: LocalTutorRequest):
+        try:
+            response = service.process_request(payload)
+            return LocalTutorResponse(**response.model_dump(), snapshot_id=payload.snapshot_id)
+        except Exception as error:
+            return error_reply(error, payload.request_id)

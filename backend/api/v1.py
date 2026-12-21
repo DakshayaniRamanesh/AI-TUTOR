@@ -21,7 +21,7 @@ class Health(BaseModel):
 class Capabilities(BaseModel):
     api_version: Literal["v1"] = "v1"
     reasoning_validation: Literal["available_locally"] = "available_locally"
-    tutor: Literal["not_exposed"] = "not_exposed"
+    tutor: Literal["not_exposed", "available_locally"] = "not_exposed"
     ocr: Literal["not_exposed"] = "not_exposed"
     graph: Literal["not_exposed"] = "not_exposed"
     media: Literal["not_exposed"] = "not_exposed"
@@ -50,7 +50,7 @@ def _require_local_json(request: Request) -> None:
         raise HTTPException(status_code=415, detail="Content-Type must be application/json.")
 
 
-def create_app() -> FastAPI:
+def create_app(tutor_service=None) -> FastAPI:
     app = FastAPI(title="Kestrel Local API", version="1.0.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -65,7 +65,7 @@ def create_app() -> FastAPI:
 
     @app.get("/api/v1/capabilities")
     def capabilities() -> Capabilities:
-        return Capabilities()
+        return Capabilities(tutor="available_locally" if tutor_service is not None else "not_exposed")
 
     @app.post(
         "/api/v1/reasoning/validate",
@@ -84,5 +84,9 @@ def create_app() -> FastAPI:
             return result
         except Exception:
             raise HTTPException(status_code=500, detail="Validation could not be completed.") from None
+
+    if tutor_service is not None:
+        from backend.api.tutor import register_tutor_route
+        register_tutor_route(app, tutor_service, _require_local_json)
 
     return app

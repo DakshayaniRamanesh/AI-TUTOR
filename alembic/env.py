@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 from backend.infrastructure.persistence.database import Base, get_engine
 import backend.infrastructure.persistence.learning # Ensure new models are loaded
+import backend.infrastructure.persistence.api_state
 
 # add your model's MetaData object here
 # for 'autogenerate' support

@@ -214,8 +214,11 @@ class TutorOrchestrator:
                 for index, ev in enumerate(bundle.retrieved_evidence, 1)
             )
             try:
-                from backend.infrastructure.providers.ai_client import ai_client
-                answer = (self.provider or ai_client).generate_content(
+                provider = self.provider
+                if provider is None:
+                    from backend.infrastructure.providers.ai_client import ai_client
+                    provider = ai_client
+                answer = provider.generate_content(
                     f"Student question: {current_text}\n\nEvidence:\n{evidence_text}\n\n"
                     "Explain clearly and step-by-step using only the evidence. Reference sources as [1], [2]. "
                     "If the evidence is insufficient, say exactly what is missing.",
