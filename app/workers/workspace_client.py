@@ -4,17 +4,17 @@ import http.client
 import json
 import os
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 import uuid
 
-from shared.contracts.owned_workspace import SubjectPage
+from shared.contracts.owned_workspace import ResourcePage, SubjectPage
 from shared.local_file_lock import FileLockError, exclusive_file_lock
 
 
 class WorkspaceClientError(Exception):
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, code=None):
         super().__init__(message)
-        self.status = status
+        self.status, self.code = status, code
 
 
 class WorkspaceClient:
@@ -34,25 +34,37 @@ class WorkspaceClient:
             raise WorkspaceClientError('Configure the workspace API for the existing signed-in local actor.')
         return port, root
 
-    def _request(self, method, route, body=None):
+    def _request(self, method, route, body=None, *, extra_headers=None, binary=False):
         port, _ = self._config()
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
         try:
             headers = {'Content-Type':'application/json'} if body is not None else {}
-            data = json.dumps(body).encode() if body is not None else None
+            headers.update(extra_headers or {})
+            data = body if isinstance(body, bytes) else (json.dumps(body).encode() if body is not None else None)
             connection.request(method, '/api/v1/' + route, data, headers)
             response = connection.getresponse()
-            raw = response.read(2 * 1024 * 1024 + 1)
-            if len(raw) > 2 * 1024 * 1024:
+            cap = (20 if binary else 2) * 1024 * 1024
+            raw = response.read(cap + 1)
+            if len(raw) > cap:
                 raise ValueError('oversize response')
             if response.status == 204:
                 return None
+            if binary and response.status == 200:
+                return raw
             result = json.loads(raw)
             if response.status not in {200, 201}:
                 messages = {404:'The requested item was not found.', 409:'This operation conflicts with existing workspace data.',
                             422:'The workspace did not accept this request.'}
-                raise WorkspaceClientError(messages.get(response.status, 'The workspace operation was not completed.'),
-                                           response.status)
+                code = result.get('code') if isinstance(result, dict) else None
+                specific = {
+                    'RESOURCE_CLEANUP_PENDING':'Metadata is deleted. Retry the same deletion to finish removing its file.',
+                    'RESOURCE_HAS_DERIVATIVES':'Indexed resources need the existing cleanup workflow.',
+                    'SUBJECT_NOT_EMPTY':'This subject has dependent records and was not deleted.',
+                    'ARTIFACT_UNMANAGED':'This older file is not managed by the local workspace API.',
+                    'ARTIFACT_MISSING':'The stored file is missing.',
+                }
+                raise WorkspaceClientError(specific.get(code, messages.get(response.status, 'The workspace operation was not completed.')),
+                                           response.status, result.get('code') if isinstance(result, dict) else None)
             return result
         except (OSError, ValueError, http.client.HTTPException) as error:
             raise WorkspaceClientError('The local workspace API did not return a usable response.') from error
@@ -99,3 +111,85 @@ class WorkspaceClient:
                 return result
         except (OSError, ValueError, FileLockError) as error:
             raise WorkspaceClientError('Could not safely update the local subject request journal.') from error
+
+    def subject_detail(self, subject_id):
+        return self._request('GET', 'subjects/' + quote(subject_id, safe=''))
+
+    @staticmethod
+    def _resources_route(subject_id, material_id=None):
+        route = 'subjects/' + quote(subject_id, safe='') + '/resources'
+        return route + '/' + quote(material_id, safe='') if material_id else route
+
+    def resources(self, subject_id):
+        results, after = [], None
+        for _ in range(100):
+            suffix = '?' + urlencode({'after':after}) if after else ''
+            page = ResourcePage.model_validate(self._request('GET',self._resources_route(subject_id)+suffix))
+            results.extend(page.items)
+            if page.next_after is None:
+                return results
+            if after is not None and page.next_after <= after:
+                break
+            after = page.next_after
+        raise WorkspaceClientError('The resource list could not be paginated safely.')
+
+    def _resource_mutation(self, intent, operation):
+        _, root = self._config()
+        identity = hashlib.sha256(self.actor.encode()).hexdigest()
+        journal = root / f'workspace-resources-{identity}.json'
+        try:
+            with exclusive_file_lock(journal.with_suffix('.lock')):
+                if journal.exists():
+                    pending = json.loads(journal.read_text(encoding='utf-8'))
+                    if not isinstance(pending, dict) or pending.get('intent') != intent:
+                        raise WorkspaceClientError('A resource change is pending. Retry the original file or deletion first.')
+                else:
+                    pending = {'intent':intent, 'request_id':uuid.uuid4().hex}
+                    with journal.open('x', encoding='utf-8') as file:
+                        json.dump(pending,file)
+                        file.flush()
+                        os.fsync(file.fileno())
+                try:
+                    result = operation(pending['request_id'])
+                except WorkspaceClientError as error:
+                    if error.status in {403,404,409,413,415,422} and error.code != 'RESOURCE_CLEANUP_PENDING':
+                        journal.unlink()
+                    raise
+                journal.unlink()
+                return result
+        except (OSError,ValueError,KeyError,FileLockError) as error:
+            raise WorkspaceClientError('Could not safely update the local resource request journal.') from error
+
+    def upload(self, subject_id, file_path):
+        path = Path(file_path)
+        mime = {'.pdf':'application/pdf','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}.get(path.suffix.lower())
+        if not mime:
+            raise WorkspaceClientError('Choose a PDF, PNG, or JPEG.')
+        if any(k in path.name for k in ('"',chr(13),chr(10),chr(92))):
+            raise WorkspaceClientError('Choose a plain resource filename.')
+        try:
+            with path.open('rb') as file:
+                data = file.read(20 * 1024 * 1024 + 1)
+        except OSError as error:
+            raise WorkspaceClientError('The selected file could not be read.') from error
+        if len(data) > 20 * 1024 * 1024:
+            raise WorkspaceClientError('Resource exceeds the 20 MiB upload limit.')
+        intent = ['UPLOAD',subject_id,path.name,hashlib.sha256(data).hexdigest()]
+        boundary = 'kestrel-' + uuid.uuid4().hex
+        prefix = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{path.name}"\r\n'
+                  f'Content-Type: {mime}\r\n\r\n').encode()
+        body = prefix + data + f'\r\n--{boundary}--\r\n'.encode()
+        return self._resource_mutation(intent, lambda key: self._request(
+            'POST', self._resources_route(subject_id), body,
+            extra_headers={'Content-Type':f'multipart/form-data; boundary={boundary}', 'Idempotency-Key':key}))
+
+    def resource_content(self, subject_id, material_id):
+        return self._request('GET',self._resources_route(subject_id,material_id)+'/content',binary=True)
+
+    def delete_resource(self, subject_id, material_id):
+        return self._resource_mutation(['DELETE',subject_id,material_id], lambda key: self._request(
+            'DELETE',self._resources_route(subject_id,material_id),{'request_id':key}))
+
+    def delete_subject(self, subject_id):
+        return self._resource_mutation(['SUBJECT_DELETE',subject_id], lambda key: self._request(
+            'DELETE','subjects/'+quote(subject_id,safe=''),{'request_id':key}))

@@ -1,7 +1,16 @@
 """Canonical subject-material SQL operations; no desktop imports."""
 import datetime
+import uuid
 from typing import List, Optional
 from .database import Material, SubjectChunk, GraphEvidence, get_session_factory
+
+def new_material(db, subject_id, filename, file_path, resource_type, *, material_id=None, **attributes):
+    row = Material(id=material_id or uuid.uuid4().hex, subject_id=subject_id, filename=filename,
+                   file_path=file_path, resource_type=resource_type, **attributes)
+    db.add(row)
+    db.flush()
+    return row
+
 
 class MaterialRepository:
     def __init__(self, session_factory=None):

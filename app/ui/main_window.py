@@ -442,6 +442,7 @@ class MainWindow(QMainWindow):
         self.home_view = HomeView(self.main_stack)
         self.subjects_list_view = SubjectsListView(self.main_stack)
         self.subject_detail_view = SubjectDetailView(self.main_stack)
+        self.subject_detail_view.workspace = self.subjects_list_view.workspace
         self.constants_library_view = ConstantsLibraryView(self.main_stack)
         self.constants_library_view.go_back.connect(self._on_canvas_back_clicked)
 

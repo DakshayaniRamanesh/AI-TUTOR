@@ -46,17 +46,20 @@ def get_user_subjects(user_id: str) -> List[Subject]:
             joinedload(Subject.videos)
         ).filter(Subject.user_id == user_id).all()
 
-def get_subject_details(subject_id: str) -> Optional[Subject]:
+def get_subject_details(subject_id: str, owner_id: Optional[str] = None) -> Optional[Subject]:
     """Fetches a subject and ALL its related items (notebooks, materials, videos) in one go."""
     with SessionLocal() as db:
         # joinedload ensures we pull the related lists in a single efficient query
-        return db.query(Subject).options(
+        query = db.query(Subject).options(
             joinedload(Subject.notebooks),
             joinedload(Subject.materials),
             joinedload(Subject.videos),
             joinedload(Subject.concept_nodes),
             joinedload(Subject.concept_edges)
-        ).filter(Subject.id == subject_id).first()
+        ).filter(Subject.id == subject_id)
+        if owner_id is not None:
+            query = query.filter(Subject.user_id == owner_id)
+        return query.first()
 
 def create_notebook(name: str, subject_id: Optional[str] = None, override_id: str = None) -> Notebook:
     """Creates a notebook record in the database.
@@ -148,8 +151,8 @@ def delete_subject(subject_id: str):
 def add_material(subject_id: str, filename: str, file_path: str, resource_type: str = "PDF") -> Material:
     """Logs an uploaded PDF/document under a subject."""
     with SessionLocal() as db:
-        material = Material(id=uuid.uuid4().hex, subject_id=subject_id, filename=filename, file_path=file_path, resource_type=resource_type)
-        db.add(material)
+        from backend.infrastructure.persistence.materials import new_material
+        material = new_material(db, subject_id, filename, file_path, resource_type)
         db.commit()
         db.refresh(material)
         return material

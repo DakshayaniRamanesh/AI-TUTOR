@@ -34,3 +34,20 @@ class SubjectSummary(BaseModel):
 class SubjectPage(BaseModel):
     items: list[SubjectSummary]
     next_after: str | None = None
+
+
+class ResourceSummary(BaseModel):
+    id: WorkspaceId
+    subject_id: WorkspaceId
+    filename: str
+    resource_type: str | None
+    mime_type: str | None
+    file_size: int | None
+    created_at: datetime | None
+    ingestion_status: str | None
+    chunk_count: int | None
+
+
+class ResourcePage(BaseModel):
+    items: list[ResourceSummary]
+    next_after: str | None = None

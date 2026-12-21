@@ -3,6 +3,10 @@ import sys
 import shutil
 import math
 import subprocess
+from pathlib import Path
+import re
+import tempfile
+from types import SimpleNamespace
 from datetime import datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
@@ -14,6 +18,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtGui import QPainter, QPen, QBrush, QColor, QFont, QIcon, QAction
 from PyQt6.QtCore import pyqtSignal, Qt, QSize, QTimer
 
+from shared.contracts.owned_workspace import ResourceSummary
+from app.workers.workspace_worker import WorkspaceWorker
 from shared.contracts.graph_contracts import GraphNodeDTO, GraphEdgeDTO, GraphSnapshot
 import json
 from app.storage.database_ops import (
@@ -27,6 +33,10 @@ from app.ui.components.graph_canvas import GraphCanvas
 from app.services.knowledge.graph_layout_service import save_node_layout_async
 from app.ui.theme_manager import ThemeManager
 from app.ui.kestrel_theme import MONO_FONT, DISPLAY_FONT, primary_button_qss, ghost_button_qss
+
+def _is_material(value):
+    return isinstance(value, ResourceSummary) or hasattr(value, "file_path")
+
 
 class IngestionStatusChip(QLabel):
     def __init__(self, status, parent=None):
@@ -80,7 +90,7 @@ class ResourceRow(QFrame):
             icon_lbl.setPixmap(qta.icon("fa5s.image", color=c['text_secondary']).pixmap(QSize(18, 18)))
         elif getattr(material, "title", None) is not None:  # simple check for video
             icon_lbl.setPixmap(qta.icon("fa5s.video", color=c['text_secondary']).pixmap(QSize(18, 18)))
-        elif not hasattr(material, "file_path"): # simple check for notebook
+        elif not _is_material(material): # simple check for notebook
             icon_lbl.setPixmap(qta.icon("fa5s.book", color=c['text_secondary']).pixmap(QSize(18, 18)))
         else:
             icon_lbl.setPixmap(qta.icon("fa5s.file-pdf", color=c['text_secondary']).pixmap(QSize(18, 18)))
@@ -192,6 +202,10 @@ class SubjectDetailView(QWidget):
         super().__init__(parent)
         self.current_subject_id = None
         self._cached_subject = None
+        self.workspace = None
+        self._workspace_job = None
+        self._workspace_reload = False
+        self._download_cache = None
         self._workers = []
         self._resource_rows = {}
         self._setup_ui()
@@ -388,11 +402,52 @@ class SubjectDetailView(QWidget):
         if not self.current_subject_id:
             return
 
-        self._cached_subject = get_subject_details(self.current_subject_id)
-        if not self._cached_subject:
+        if self.workspace is not None:
+            subject_id = self.current_subject_id
+            if self._workspace_job is not None:
+                self._workspace_reload = True
+                return
+            self._start_workspace_job(
+                lambda: (self.workspace.subject_detail(subject_id), self.workspace.resources(subject_id)),
+                self._show_workspace_detail,
+            )
             return
+        self._show_detail(get_subject_details(self.current_subject_id))
 
-        subject = self._cached_subject
+    def _start_workspace_job(self, action, success):
+        if self._workspace_job is not None:
+            QMessageBox.warning(self, "Workspace", "A workspace request is already running.")
+            return
+        subject_id = self.current_subject_id
+        worker = WorkspaceWorker(action, parent=self)
+        self._workspace_job = worker
+        worker.result.connect(lambda result: success(result) if self.current_subject_id == subject_id else None)
+        worker.error.connect(lambda error: QMessageBox.warning(self, "Workspace", error)
+                             if self.current_subject_id == subject_id else None)
+        worker.finished.connect(self._workspace_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _workspace_finished(self):
+        self._workspace_job = None
+        if self._workspace_reload:
+            self._workspace_reload = False
+            self.refresh_data()
+
+    def _show_workspace_detail(self, result):
+        summary, materials = result
+        local = get_subject_details(summary["id"], owner_id=self.workspace.actor)
+        # Notebooks and videos keep their existing local workflows.
+        self._show_detail(SimpleNamespace(id=summary["id"], name=summary["name"], materials=materials,
+            notebooks=local.notebooks if local else [], videos=local.videos if local else []))
+
+    def _workspace_changed(self, result):
+        self._workspace_reload = True
+
+    def _show_detail(self, subject):
+        self._cached_subject = subject
+        if not subject:
+            return
         self.lbl_title.setText(subject.name)
         
         # Calculate readiness
@@ -409,6 +464,9 @@ class SubjectDetailView(QWidget):
         if images > 0:
             readiness_text.append(f"{images} images stored - analysis pending")
             
+        stored = sum(1 for m in subject.materials if m.ingestion_status == "STORED")
+        if stored:
+            readiness_text.append(f"{stored} resources stored - not indexed")
         self.lbl_readiness.setText(" • ".join(readiness_text) if readiness_text else "No resources yet")
         
         # Overview Tab
@@ -469,7 +527,7 @@ class SubjectDetailView(QWidget):
             if hasattr(res, "video_url"):
                 row.open_requested.connect(self._on_open_video)
                 row.delete_requested.connect(self._on_delete_video)
-            elif hasattr(res, "file_path"):
+            elif _is_material(res):
                 row.open_requested.connect(self._on_open_material)
                 row.delete_requested.connect(self._on_delete_material)
                 row.retry_requested.connect(self._on_retry_material)
@@ -493,6 +551,14 @@ class SubjectDetailView(QWidget):
         if not self.current_subject_id: return
         file_paths, _ = QFileDialog.getOpenFileNames(self, "Upload Reference Material", "", "Images and PDFs (*.pdf *.png *.jpg *.jpeg)")
         if not file_paths: return
+
+        if self.workspace is not None:
+            subject_id = self.current_subject_id
+            def upload_selected():
+                for file_path in file_paths:
+                    self.workspace.upload(subject_id, file_path)
+            self._start_workspace_job(upload_selected, self._workspace_changed)
+            return
 
         base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
         materials_dir = os.path.join(base_dir, "storage_data", "materials")
@@ -568,6 +634,9 @@ class SubjectDetailView(QWidget):
             self._open_file_external(vid.video_url)
 
     def _on_retry_material(self, mat_id):
+        if self.workspace is not None:
+            QMessageBox.information(self, "Resource Indexing", "Indexing is not enabled in local API mode.")
+            return
         mat = next((m for m in self._cached_subject.materials if m.id == mat_id), None)
         if not mat: return
         from app.ui.workers.ingestion_worker import IngestionWorker
@@ -587,6 +656,26 @@ class SubjectDetailView(QWidget):
     def _on_open_material(self, mat_id):
         mat = next((m for m in self._cached_subject.materials if m.id == mat_id), None)
         if not mat: return
+        if self.workspace is not None:
+            subject_id = self.current_subject_id
+            if self._download_cache is None:
+                self._download_cache = tempfile.TemporaryDirectory(prefix='kestrel-resource-viewer-')
+            cache = Path(self._download_cache.name)
+            def download():
+                data = self.workspace.resource_content(subject_id, mat_id)
+                # Use a fresh directory and sanitize the display leaf for the local viewer.
+                folder = Path(tempfile.mkdtemp(dir=cache))
+                name = re.sub(r'[^\w. -]', '_', mat.filename).strip('. ') or 'resource'
+                path = folder / name
+                path.write_bytes(data)
+                return str(path)
+            def show(path):
+                if mat.resource_type == "IMAGE":
+                    self._open_file_external(path)
+                else:
+                    self.open_pdf_in_viewer.emit(path)
+            self._start_workspace_job(download, show)
+            return
         path = mat.file_path
         if not path or not os.path.exists(path):
             QMessageBox.warning(self, "File Missing", f"The file no longer exists:\n{path}")
@@ -599,6 +688,11 @@ class SubjectDetailView(QWidget):
     def _on_delete_material(self, mat_id):
         reply = QMessageBox.question(self, "Delete Resource", "Are you sure you want to delete this resource?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
+            if self.workspace is not None:
+                subject_id = self.current_subject_id
+                self._start_workspace_job(lambda: self.workspace.delete_resource(subject_id, mat_id),
+                                          self._workspace_changed)
+                return
             self._cleanup_worker(mat_id)
             try:
                 path = delete_material(mat_id)
@@ -648,11 +742,20 @@ class SubjectDetailView(QWidget):
 
     def _on_delete_subject(self):
         if not self.current_subject_id: return
-        reply = QMessageBox.question(self, "Delete Subject", "Delete this subject and ALL its data?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        prompt = ("Delete this empty subject? Subjects with data cannot be deleted in local API mode."
+                  if self.workspace is not None else "Delete this subject and ALL its data?")
+        reply = QMessageBox.question(self, "Delete Subject", prompt, QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if reply == QMessageBox.StandardButton.Yes:
+            if self.workspace is not None:
+                subject_id = self.current_subject_id
+                self._start_workspace_job(lambda: self.workspace.delete_subject(subject_id), self._subject_removed)
+                return
             delete_subject(self.current_subject_id)
-            self.current_subject_id = None
-            self.go_back.emit()
+            self._subject_removed(None)
+
+    def _subject_removed(self, result):
+        self.current_subject_id = None
+        self.go_back.emit()
 
     def _sort_resources(self):
         self._filter_resources()
@@ -674,7 +777,7 @@ class SubjectDetailView(QWidget):
         elif sort_idx == 1:
             rows.sort(key=lambda w: getattr(w.material, "filename", getattr(w.material, "title", getattr(w.material, "name", ""))).lower())
         elif sort_idx == 2:
-            rows.sort(key=lambda w: "Video" if hasattr(w.material, "video_url") else ("Notebook" if not hasattr(w.material, "file_path") else getattr(w.material, "resource_type", "PDF")))
+            rows.sort(key=lambda w: "Video" if hasattr(w.material, "video_url") else ("Notebook" if not _is_material(w.material) else getattr(w.material, "resource_type", "PDF")))
             
         for w in rows:
             self.res_list_layout.removeWidget(w)
@@ -688,7 +791,7 @@ class SubjectDetailView(QWidget):
                 continue
                 
             is_video = hasattr(mat, "video_url")
-            is_nb = not hasattr(mat, "file_path") and not is_video
+            is_nb = not _is_material(mat) and not is_video
             res_type = "Videos" if is_video else ("Notebooks" if is_nb else ("Images" if getattr(mat, "resource_type", None) == "IMAGE" else "PDFs"))
             if type_flt != "All Types" and res_type != type_flt:
                 w.setVisible(False)

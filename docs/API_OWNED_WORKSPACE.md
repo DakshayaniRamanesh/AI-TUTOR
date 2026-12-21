@@ -58,3 +58,54 @@ synthetic SQLite, not real user data or a paid provider.
 ```text
 python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_subjects.py
 ```
+
+
+## Resource checkpoint
+
+Install `backend/requirements-local-workspace.txt`. On the same local
+workspace composition, `GET /api/v1/subjects/{sid}/resources` pages owned
+metadata (1–100 items, stable ID cursor). Append `/{id}` for metadata or
+`/{id}/content` for bounded download. All paths are subject scoped. Legacy
+metadata can be listed, but this API will not open arbitrary legacy paths.
+Public responses contain IDs, display metadata, type, size and ingestion
+state, not server paths. Downloads read at most 20 MiB and check stored SHA.
+
+Upload via `POST /api/v1/subjects/{sid}/resources`, with an
+`Idempotency-Key` and one multipart field named `file`. Ownership is checked
+before staging. The server caps streamed multipart bytes, validates PDF,
+JPEG and PNG content and writes only to `workspace-materials` under the
+explicit root. Names are display metadata; the storage leaf is generated.
+An upload validates and stores bytes only: it returns **STORED**, zero starting
+chunks and no search-ready claim. Neither ingestion nor paid models run. Same
+ID and payload replays; same name and exact content reuses the existing
+artifact; a different file under an existing name conflicts.
+
+`DELETE /api/v1/subjects/{sid}/resources/{id}` with a JSON request ID is
+allowed only for API-managed, unindexed, non-derived artifacts. Indexed or
+derived files are not deleted through this route; chunks/evidence are not
+silently discarded, and legacy vector/graph cleanup is not run. A failed file
+cleanup after SQL deletion returns `RESOURCE_CLEANUP_PENDING` and can be
+retried using the original deletion ID. An upload error rolls back SQL and
+cleans the provably unreferenced file; if cleanup cannot be proved or fails,
+inert staging/orphan bytes may require operator review. They are never served
+without a committed resource row.
+
+Opt-in desktop subject detail and material list, file picker, PDF/image open
+and safe deletion use the same API. It keeps the existing view and shows
+stored-but-not-indexed status instead of starting an ingestion worker. The
+media, notebook and graph controls still use their existing paths. Default
+desktop mode is unchanged. Both frontend mutation journals retain the
+original operation when the HTTP result is ambiguous.
+
+```text
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_subjects.py tests/api/test_owned_resources.py
+python scripts/smoke_owned_workspace.py
+```
+
+Observed: 22 focused tests passed (14 resource, 8 subject), including
+offscreen PDF picker/viewer action and same-request recovery after a
+controlled file-lock failure. The real localhost smoke used the actual desktop
+client and freshly migrated synthetic SQLite to create a subject and upload,
+list, download and delete a PDF. In-process ASGI covers failure fixtures.
+No live provider, indexing service, real file, or interactive visual comparison
+was used.

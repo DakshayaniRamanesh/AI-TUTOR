@@ -36,3 +36,6 @@ def register_workspace_routes(app, service, require_json):
     def delete(subject_id: WorkspaceId, payload: SubjectMutation):
         result = call(service.delete_empty_subject, subject_id, payload)
         return Response(status_code=204) if result is None else result
+
+    from .owned_resources import register_resource_routes
+    register_resource_routes(app, service, require_json, call)
