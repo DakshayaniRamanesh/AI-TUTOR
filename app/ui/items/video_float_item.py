@@ -516,8 +516,8 @@ class VideoPlayerWidget(QWidget):
         and registered in DownloadsManager and Subject database.
         """
         try:
-            base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-            storage_videos_dir = os.path.join(base_dir, "storage_data", "videos")
+            from backend.infrastructure.persistence.paths import get_data_root
+            storage_videos_dir = str(get_data_root() / "videos")
             os.makedirs(storage_videos_dir, exist_ok=True)
             os.makedirs(DOWNLOADS_DIR, exist_ok=True)
 

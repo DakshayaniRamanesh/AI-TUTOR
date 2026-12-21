@@ -7,7 +7,11 @@ import json
 import time
 
 _BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-DOWNLOADS_DIR = os.path.join(_BASE_DIR, "downloads")
+if os.environ.get("KESTREL_DATA_ROOT"):
+    from backend.infrastructure.persistence.paths import get_data_root
+    DOWNLOADS_DIR = str(get_data_root() / "downloads")
+else:
+    DOWNLOADS_DIR = os.path.join(_BASE_DIR, "downloads")
 INDEX_FILE = os.path.join(DOWNLOADS_DIR, "downloads_index.json")
 
 class DownloadsManager:

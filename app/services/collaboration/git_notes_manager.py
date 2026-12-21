@@ -28,8 +28,12 @@ class GitError(Exception):
 class GitNotesManager:
     def __init__(self, repo_dir: Optional[str] = None):
         if not repo_dir:
-            base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-            repo_dir = os.path.join(base_dir, "storage_data", "git_notes_repo")
+            if os.environ.get("KESTREL_DATA_ROOT"):
+                from backend.infrastructure.persistence.paths import get_data_root
+                repo_dir = str(get_data_root() / "git_notes_repo")
+            else:
+                base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+                repo_dir = os.path.join(base_dir, "storage_data", "git_notes_repo")
         
         self.repo_dir = repo_dir
         self.boards_source_dir = os.path.join(os.path.dirname(self.repo_dir), "boards")
@@ -486,4 +490,3 @@ print("State vector superposition:", psi)
 
 # Architecture Alias: Kestrel UI -> VersionService -> GitAdapter -> Git
 GitAdapter = GitNotesManager
-

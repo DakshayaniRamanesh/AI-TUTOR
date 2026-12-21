@@ -2307,7 +2307,11 @@ class MainWindow(QMainWindow):
                 self._on_load_notebook_requested(self._current_notebook_id)
             else:
                 base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                main_board = os.path.join(base_dir, "storage_data", "boards", "board_main.json")
+                if os.environ.get("KESTREL_DATA_ROOT"):
+                    from backend.infrastructure.persistence.paths import get_data_root
+                    main_board = str(get_data_root() / "boards" / "board_main.json")
+                else:
+                    main_board = os.path.join(base_dir, "storage_data", "boards", "board_main.json")
                 if os.path.exists(main_board):
                     self.current_board.load_from_json(main_board)
                     self.scene.from_dict_list(self.current_board.to_dict_list())
@@ -3008,8 +3012,8 @@ class MainWindow(QMainWindow):
         safe_title = "".join(c for c in notebook_title if c.isalnum() or c in " _-").strip()
         filename = f"{safe_title}_{mode}_{action}.pdf".replace(" ", "_")
 
-        base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        export_dir = os.path.join(base_dir, "storage_data", "latex_exports")
+        from backend.infrastructure.persistence.paths import get_data_root
+        export_dir = str(get_data_root() / "latex_exports")
         os.makedirs(export_dir, exist_ok=True)
         save_path = os.path.join(export_dir, filename)
 
