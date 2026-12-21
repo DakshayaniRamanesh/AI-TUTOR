@@ -43,7 +43,34 @@ Set `KESTREL_MEDIA_TRANSPORT=local-api` and optionally `KESTREL_MEDIA_API_PORT=8
 
 Lesson generation from text, lasso and selected PDF uses the existing floating player or Downloads listing for Markdown. The desktop reads an explicitly selected local PDF off the UI thread, sends bounded portable bytes (never that path), and strips asset references from lasso native-item data. Handwriting conversion uses the existing LaTeX and optional PDF signals; compilation uses the existing recompile/export controls, with the network on a Qt worker. Late response delivery is guarded by the board and the existing active request/revision checks; compilation ignores changed document text/context. Closing an owned worker stops listening, not the server job. Server cancellation and acknowledgment remain explicit API operations, not new UI controls.
 
-A local SQLite desktop journal persists actor/port-scoped aliases, request envelopes and original accepted job IDs. A saved pending video card reconnects from its alias when reopened in the same notebook. Repeating an identical unresolved LaTeX or compilation request can reconnect to its original job; a changed screenshot/revision or source is a different intent. There is no automatic restore screen for unanswered LaTeX/compile jobs. Their receipts are retained for explicit inspection by request ID. The journal contains submitted text/images/PDF bytes; keep the data root private and back up or dispose of it accordingly. No automatic evidence cleanup. Late or missing responses do not switch targets and no response-supplied URL is followed.
+A local SQLite desktop journal persists actor/port-scoped aliases, request envelopes and original accepted job IDs. A saved pending video card reconnects from its alias when reopened in the same notebook. Repeating an identical unresolved LaTeX or compilation request can reconnect to its original job; a changed screenshot/revision or source is a different intent. Late or missing responses do not switch targets and no response-supplied URL is followed.
+
+### Automatic desktop LaTeX reattachment
+
+Opening the same saved notebook with the same owned-media actor and localhost port
+checks the latest LaTeX/compilation intent in a Qt worker. Before first submission,
+the desktop records a digest of the saved subject/notebook/snapshot and current
+editor draft alongside its existing alias and request ID. Reopening reads only
+the original job or original request ID (never POSTs, even after 404 or a lost
+submission reply). The original response's identity and artifact manifest are
+verified as usual. A newer user draft, changed notebook snapshot, new active job,
+or different UI edit revision stops old results from being applied. Older intents
+remain retained, but are not promoted as the newest document. Running, failed,
+cancelled, uncertain, acknowledged and unavailable outcomes are not replaced or
+treated as success. A close stops polling only; it does not cancel execution.
+
+Owned edits remain available as a local draft in the same actor/port journal.
+Recovery reuses the existing editor, preview, progress, and notices. Any verified
+PDF becomes a preview from a private local cache; a previous export destination
+is never automatically written. A fresh export stages output until the desktop confirms the same notebook, source and edit revision, then writes the
+chosen destination. Intents predating this checkpoint do not have a durable
+saved-board/draft identity: they are retained for same-intent explicit reconnect
+and inspection, not automatically applied to unknown current content.
+
+The journal and PDF cache contain private documents, drafts and submitted
+text/images/PDF bytes. Back up or dispose of the data root as private material;
+there is no automatic evidence cleanup, new restore screen, API schema change,
+new generation capability, or change to the default direct transport.
 
 `backend.application.media_adapters` translates portable requests into the existing `VideoJob` and `LatexJob` contracts and wraps explicit canonical pipeline callables. Returned files must be bounded, beneath the configured output root, and match the job name/expected extension. Compilation has a boundary for a deliberately injected, offline filesystem/network-restricted compiler; it does not run stock Tectonic against API input by default. Inject explicitly audited callables via `compose_media_app(..., executors={...})`. No renderer, AI provider, compiler, or Modal adapter is enabled by the inspection factory. Injected executors prove job/desktop transport behavior, not real provider/rendering compatibility. Rich lasso items referencing external assets, older unowned blank notebooks, and mismatched PDF/board subjects are not silently sent to legacy execution.
 

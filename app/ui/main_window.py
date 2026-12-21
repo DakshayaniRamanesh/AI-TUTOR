@@ -390,6 +390,10 @@ class MainWindow(QMainWindow):
             self.current_user_id,
             {"subject_id": self.current_subject_id, "notebook_id": self._current_notebook_id},
         )
+        self.latex_editor_widget.prepare_recovery = self._prepare_latex_compilation_recovery
+        self.latex_editor_widget.persist_draft = self._persist_latex_draft
+        self._latex_editor_binding = None
+        self._latex_recovery_worker = None
         self.latex_editor_widget.hide()
         self.latex_editor_widget.close_requested.connect(self._close_latex_editor_tab)
         self.latex_editor_widget.pdf_compiled.connect(self._on_pdf_compiled)
@@ -1218,6 +1222,21 @@ class MainWindow(QMainWindow):
         latex_worker = getattr(self, "latex_worker", None)
         if getattr(latex_worker, "owned_media", False):
             latex_worker.stop()
+        self._stop_latex_recovery()
+        if reason in {"notebook_switch", "subject_switch", "blank_canvas"}:
+            if self._latex_editor_binding is not None:
+                self._latex_editor_binding = None
+                editor = self.latex_editor_widget
+                index = self.canvas_tabs.indexOf(editor)
+                if index != -1:
+                    self.canvas_tabs.removeTab(index)
+                editor.pdf_doc.close()
+                editor.pdf_file_path = ""
+                editor.pdf_stack.setCurrentIndex(0)
+                editor.set_latex_code("")
+                self.last_compiled_pdf_path = None
+                if hasattr(self, "btn_view_pdf"):
+                    self.btn_view_pdf.setVisible(False)
         for worker in list(getattr(self, "_solver_workers", [])) + [getattr(self, "_active_ocr_worker", None)]:
             if hasattr(worker, "request"):
                 worker.requestInterruption()
@@ -2328,6 +2347,7 @@ class MainWindow(QMainWindow):
             
             self.main_stack.setCurrentWidget(self._canvas_wrapper)
             self._set_sidebar_active_button("canvas")
+            self._attach_notebook_latex(payload)
         except Exception as err:
             QMessageBox.warning(self, "Load Failed", f"Could not load notebook:\n{err}")
 
@@ -2857,6 +2877,112 @@ class MainWindow(QMainWindow):
         self._solver_workers.append(worker)
         worker.start()
 
+    def _stop_latex_recovery(self):
+        worker = getattr(self, "_latex_recovery_worker", None)
+        if worker is not None:
+            self._latex_recovery_worker = None
+            worker.requestInterruption()
+
+    def _latex_scope(self, payload):
+        from app.workers.media_client import MediaClient
+        return MediaClient.document_hash([self.current_subject_id, self._current_notebook_id,
+                                          payload.get("items", [])])
+
+    def _latex_scope_for_submission(self):
+        if not self._current_notebook_id or not self._finish_pending_notebook_save():
+            return None
+        try:
+            payload = NotebookStorage.load_notebook(self._current_notebook_id)
+            if payload.get("board_id") != self._current_notebook_id:
+                return None
+            return self._latex_scope(payload)
+        except (OSError, ValueError):
+            return None
+
+    def _persist_latex_draft(self, source):
+        from app.workers.media_client import MediaClient, MediaClientError, enabled
+        notebook = self._current_notebook_id
+        if not enabled() or not notebook or self._latex_editor_binding != (self.current_user_id, notebook):
+            return False
+        try:
+            MediaClient(self.current_user_id).save_latex_draft(notebook, source)
+            return True
+        except MediaClientError:
+            self.ask_bar.input_field.setPlaceholderText("LaTeX edits could not be saved for restart.")
+            return False
+
+    def _prepare_latex_compilation_recovery(self):
+        from app.workers.media_client import MediaClientError
+        self._stop_latex_recovery()
+        prior = getattr(self, "latex_worker", None)
+        if getattr(prior, "owned_media", False):
+            prior.stop()
+            self._complete_active_request("latex", prior.job_id)
+        if not self._current_notebook_id:
+            return None
+        if not self._persist_latex_draft(self.latex_editor_widget.get_latex_code()):
+            raise MediaClientError("The LaTeX draft could not be saved for safe restart.")
+        scope = self._latex_scope_for_submission()
+        if scope is None:
+            raise MediaClientError("The notebook snapshot could not be saved for safe restart.")
+        return scope
+
+    def _install_owned_latex_source(self, source, title):
+        editor = self.latex_editor_widget
+        # Loading verified content is not a user edit. Persist the next edit or
+        # compile explicitly, so a generation interrupted between TeX and PDF
+        # delivery stays eligible for restart.
+        self._latex_editor_binding = None
+        editor.pdf_doc.close()
+        editor.pdf_file_path = ""
+        editor.pdf_stack.setCurrentIndex(0)
+        editor.lbl_ph_text.setText("No matching PDF preview. Click Recompile to compile.")
+        editor.set_latex_code(source, title=title)
+        self._latex_editor_binding = (self.current_user_id, self._current_notebook_id)
+
+    def _attach_notebook_latex(self, payload):
+        from app.workers.media_client import enabled
+        if not enabled() or not self.current_user_id or not self._current_notebook_id:
+            return
+        from app.workers.latex_recovery import LatexRecoveryWorker
+        editor = self.latex_editor_widget
+        actor, notebook = self.current_user_id, self._current_notebook_id
+        revision, editor_epoch = self.scene.revision, editor.edit_epoch
+        worker = LatexRecoveryWorker(actor, notebook, self._latex_scope(payload), parent=self)
+        self._latex_recovery_worker = worker
+
+        def current():
+            return (self._latex_recovery_worker is worker and self.current_user_id == actor
+                    and self._current_notebook_id == notebook and self.scene.revision == revision
+                    and editor.edit_epoch == editor_epoch and self.main_stack.currentWidget() == self._canvas_wrapper)
+
+        def progress(stage, percent):
+            if current():
+                self.ask_bar.input_field.setPlaceholderText(f"LaTeX: {stage} ({percent}%)")
+
+        def recovered(source, pdf, error):
+            if not current():
+                return
+            if source is not None:
+                self._install_owned_latex_source(source, f"LaTeX: {self.current_board.title}")
+                self._show_or_update_tab(editor, "Editable LaTeX")
+            if pdf and source is not None and editor.load_pdf(pdf):
+                self._on_pdf_compiled(pdf)
+            elif source is not None:
+                editor.lbl_ph_text.setText(error or "No matching PDF preview. Click Recompile to compile.")
+                editor.pdf_stack.setCurrentIndex(0)
+            self.ask_bar.input_field.setPlaceholderText(error or "Ask Kestrel a question or paste a link...")
+
+        def finished():
+            if self._latex_recovery_worker is worker:
+                self._latex_recovery_worker = None
+
+        worker.progress.connect(progress)
+        worker.recovered.connect(recovered)
+        worker.finished.connect(finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
     def _convert_to_latex(self):
         template_type = self.latex_combo.currentText()
         is_document = (template_type == "Document")
@@ -2965,12 +3091,22 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.start_task(f"Generating {template_type}...")
         self._register_active_request("latex", request)
+        restore_scope = None
+        if enabled():
+            self._stop_latex_recovery()
+            self.latex_editor_widget.invalidate_media_results()
+            restore_scope = self._latex_scope_for_submission()
+            self._latex_generation_edit_epoch = self.latex_editor_widget.edit_epoch
+            if self._current_notebook_id and restore_scope is None:
+                self._on_latex_failed(request.request_id, "The notebook snapshot could not be saved for safe restart.")
+                return
 
         self.latex_worker = LatexPollWorker(
             request=request,
             is_local_direct=None,
             parent=self,
             media_actor=self.current_user_id,
+            restore_scope=restore_scope,
         )
         self.latex_worker.status_updated.connect(self._on_latex_status_updated)
         self.latex_worker.latex_ready.connect(self._on_latex_ready)
@@ -3050,12 +3186,20 @@ class MainWindow(QMainWindow):
         request = getattr(self, "_active_requests", {}).get("latex")
         if not request or job_id != request.request_id or self._is_request_stale("latex", request):
             return
+        if job_id.startswith("media_"):
+            if self.latex_editor_widget.edit_epoch != self._latex_generation_edit_epoch:
+                self._complete_active_request("latex", job_id)
+                return
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.finish_success("LaTeX Ready!")
         self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")
 
         notebook_title = self.current_board.title or "LaTeX_Document"
-        self.latex_editor_widget.set_latex_code(latex_code, title=f"LaTeX: {notebook_title}")
+        if job_id.startswith("media_"):
+            self._install_owned_latex_source(latex_code, f"LaTeX: {notebook_title}")
+            self._latex_generation_edit_epoch = self.latex_editor_widget.edit_epoch
+        else:
+            self.latex_editor_widget.set_latex_code(latex_code, title=f"LaTeX: {notebook_title}")
         self._show_or_update_tab(self.latex_editor_widget, "Editable LaTeX")
 
     def _on_latex_status_updated(self, job_id, stage, progress):
@@ -3073,6 +3217,8 @@ class MainWindow(QMainWindow):
         if not request or job_id != request.request_id or self._is_request_stale("latex", request):
             return
         self._complete_active_request("latex", job_id)
+        if job_id.startswith("media_") and self.latex_editor_widget.edit_epoch != self._latex_generation_edit_epoch:
+            return
         if hasattr(self, 'progress_dialog') and self.progress_dialog.isVisible():
             self.progress_dialog.finish_success()
         if job_id.startswith("media_") and not (pdf_url or pdf_b64):

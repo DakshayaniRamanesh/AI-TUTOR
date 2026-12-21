@@ -69,7 +69,7 @@ def request_latex_generation(request: LatexGenerationRequest) -> tuple[str, bool
 
 
 def compile_custom_latex_pdf(latex_code: str, target_path: str, *, media_actor=None,
-                             media_context=None, cancelled=lambda: False) -> tuple[bool, str]:
+                             media_context=None, cancelled=lambda: False, restore_scope=None) -> tuple[bool, str]:
     """
     Submits raw LaTeX code to compiler (via HTTP or in-process Tectonic binary), and saves result to target_path.
     """
@@ -79,7 +79,9 @@ def compile_custom_latex_pdf(latex_code: str, target_path: str, *, media_actor=N
         try:
             client = MediaClient(media_actor)
             payload = {"latex_code": latex_code, **(media_context or {})}
-            result = client.run(owned_request_id(), "compilation", payload, stopped=cancelled, pause=time.sleep)
+            restore_options = {"restore_scope": restore_scope} if restore_scope is not None else {}
+            result = client.run(owned_request_id(), "compilation", payload, stopped=cancelled,
+                                pause=time.sleep, **restore_options)
             if not result or cancelled():
                 return False, "Stopped waiting for the original compilation job."
             if "pdf" not in result:
@@ -152,12 +154,13 @@ class LatexPollWorker(QThread):
         request: LatexGenerationRequest,
         is_local_direct: bool | None = False,
         parent=None,
-        *, media_actor=None,
+        *, media_actor=None, restore_scope=None,
     ):
         from app.workers.media_client import enabled
         self.owned_media = enabled() or request.request_id.startswith("media_")
         super().__init__(parent)
         self.media_actor = media_actor
+        self.restore_scope = restore_scope
         if self.owned_media:
             _OWNED_LATEX_WORKERS.add(self)
             self.finished.connect(self._release_owned)
@@ -241,8 +244,9 @@ class LatexPollWorker(QThread):
         try:
             if not enabled():
                 raise MediaClientError("Re-enable the local media transport to recover this request.")
+            restore_options = {"restore_scope": self.restore_scope} if self.restore_scope is not None else {}
             result = MediaClient(self.media_actor).run(
-                self.job_id, "latex", self.request.model_dump(mode="json"),
+                self.job_id, "latex", self.request.model_dump(mode="json"), **restore_options,
                 stopped=lambda: not self._running, pause=time.sleep,
                 progress=lambda stage, percent: self.status_updated.emit(self.job_id, f"LaTeX: {stage}", percent)
                 if self._running else None,

@@ -68,7 +68,7 @@ def run_smoke(root, ffmpeg, tectonic=None, bundle=None, *, widgets=False):
     from backend.api.local_media import compose_media_app
     from backend.application.media_adapters import compilation_adapter
     from backend.application.media_worker import ConfirmedCancellation, ExecutionFailed
-    from backend.infrastructure.persistence.database import User, get_engine, get_session_factory
+    from backend.infrastructure.persistence.database import Notebook, Subject, User, get_engine, get_session_factory
 
     engine, sessions = get_engine(), get_session_factory()
     counts = {"video": 0, "compile": 0}
@@ -111,6 +111,10 @@ def run_smoke(root, ffmpeg, tectonic=None, bundle=None, *, widgets=False):
         command.upgrade(cfg, "head")
         with sessions.begin() as db:
             db.add_all([User(id="accept", username="accept"), User(id="foreign", username="foreign")])
+            db.flush()
+            db.add(Subject(id="fixture-media-subject", name="Media acceptance", user_id="accept"))
+            db.flush()
+            db.add(Notebook(id="fixture-media-notebook", subject_id="fixture-media-subject", name="Media board"))
         app = compose_media_app(sessions, "accept", root, root / "accept.lock", executors)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -258,10 +262,72 @@ def run_smoke(root, ffmpeg, tectonic=None, bundle=None, *, widgets=False):
                             assert counts["compile"] == 2
                         finally:
                             tempfile.tempdir = prior_temp
+                        from PyQt6 import sip
+                        # The preview has an existing delayed button-label reset.
+                        # Let it run before destroying the widget and its PDF handle.
+                        QTest.qWait(1600)
+                        editor.pdf_view.setDocument(None)
                         editor.pdf_doc.close()
                         editor.close()
+                        sip.delete(editor)
                         qapp.processEvents()
                         print("Existing Qt LaTeX export and preview workers retrieved the real PDF offscreen.")
+
+                        from app.workers.latex_recovery import LatexRecoveryWorker
+
+                        saved_board = "fixture-media-notebook"
+                        saved_scope = MediaClient.document_hash(["fixture-media-subject", saved_board, []])
+                        saved_alias = owned_request_id()
+                        client.save_latex_draft(saved_board, TEX.strip())
+                        # Simulate the old desktop closing before it can observe the
+                        # successful POST. No earlier accepted job ID is in its journal.
+                        lost = []
+
+                        def abandon_ack(method, path, body=None, **kwargs):
+                            output = transport(method, path, body, **kwargs)
+                            if method == "POST":
+                                lost.append(output["job_id"])
+                                raise MediaClientError("Fixture: desktop closed after POST.")
+                            return output
+
+                        client._request = abandon_ack
+                        assert client.run(saved_alias, "compilation",
+                                          {"latex_code": TEX.strip(), "notebook_id": saved_board,
+                                           "subject_id": "fixture-media-subject"},
+                                          pause=time.sleep, stopped=lambda: bool(lost),
+                                          restore_scope=saved_scope) is None
+                        assert len(lost) == 1 and client._read(saved_alias)["job_id"] is None
+                        restored_editor = LatexEditorWidget()
+                        worker = LatexRecoveryWorker("accept", saved_board, saved_scope)
+                        restored = []
+
+                        def show_restored(source, path, error):
+                            restored.append((source, path, error))
+                            if path:
+                                restored_editor.set_latex_code(source)
+                                restored_editor.load_pdf(path)
+
+                        worker.recovered.connect(show_restored)
+                        worker.start()
+                        try:
+                            for _ in range(240):
+                                if restored and restored_editor.pdf_doc.pageCount():
+                                    break
+                                QTest.qWait(50)
+                            assert restored and restored[0][0] == TEX.strip() and not restored[0][2], restored
+                            restored_pdf = Path(restored[0][1])
+                            assert restored_pdf.is_relative_to(root / "media-desktop-playback")
+                            assert restored_editor.pdf_doc.pageCount() == 1
+                            assert client._read(saved_alias)["job_id"] == lost[0] and counts["compile"] == 3
+                        finally:
+                            worker.requestInterruption()
+                            assert worker.wait(10000)
+                            restored_editor.pdf_view.setDocument(None)
+                            restored_editor.pdf_doc.close()
+                            restored_editor.close()
+                            sip.delete(restored_editor)
+                            qapp.processEvents()
+                        print("Real Tectonic result reattached from prior request after lost reply; no duplicate compile.")
             finally:
                 server.should_exit = True
                 thread.join(10)

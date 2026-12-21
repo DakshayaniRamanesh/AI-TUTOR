@@ -25,18 +25,21 @@ class LatexRecompileWorker(QThread):
     """Background worker that compiles LaTeX code to a PDF using Tectonic."""
     compilation_finished = pyqtSignal(bool, str) # success, output_path_or_error
 
-    def __init__(self, latex_code: str, target_pdf_path: str, parent=None, *, actor=None, context=None):
+    def __init__(self, latex_code: str, target_pdf_path: str, parent=None, *, actor=None, context=None,
+                 restore_scope=None):
         super().__init__(parent)
         self.latex_code = latex_code
         self.target_pdf_path = target_pdf_path
         self.actor, self.context = actor, context
+        self.restore_scope = restore_scope
 
     def run(self):
         try:
             from app.services.reasoning.latex_client import compile_custom_latex_pdf
+            restore_options = {"restore_scope": self.restore_scope} if self.restore_scope is not None else {}
             success, msg_or_path = compile_custom_latex_pdf(
                 self.latex_code, self.target_pdf_path, media_actor=self.actor,
-                media_context=self.context, cancelled=self.isInterruptionRequested,
+                media_context=self.context, cancelled=self.isInterruptionRequested, **restore_options,
             )
             self.compilation_finished.emit(success, msg_or_path)
         except Exception as e:
@@ -58,6 +61,9 @@ class LatexEditorWidget(QWidget):
         self._recompile_worker = None
         self._export_worker = None
         self.media_context = lambda: (None, {})
+        self.prepare_recovery = lambda: None
+        self.persist_draft = lambda source: None
+        self.edit_epoch = 0
 
         self.theme_mgr = ThemeManager.instance()
         self.theme_mgr.theme_changed.connect(self._apply_theme)
@@ -257,8 +263,11 @@ class LatexEditorWidget(QWidget):
         return self.editor.toPlainText()
 
     def _on_text_changed(self):
-        if self.editor.toPlainText() != self._initial_code:
+        self.edit_epoch += 1
+        source = self.editor.toPlainText()
+        if source != self._initial_code:
             self.is_dirty = True
+        self.persist_draft(source)
 
     def load_pdf(self, file_path: str) -> bool:
         """Loads a compiled vector PDF into QPdfView on the right side of the split screen."""
@@ -303,18 +312,26 @@ class LatexEditorWidget(QWidget):
         if self._recompile_worker and self._recompile_worker.isRunning():
             self._recompile_worker.wait(100)
 
-        from app.workers.media_client import enabled
+        from app.workers.media_client import MediaClientError, enabled
         if enabled():
             import uuid
             target_path = os.path.join(temp_dir, f"{safe_name}_{uuid.uuid4().hex}_preview.pdf")
             actor, context = self.media_context()
-            worker = LatexRecompileWorker(code, target_path, parent=self, actor=actor, context=context)
+            try:
+                restore_scope = self.prepare_recovery()
+            except MediaClientError as error:
+                self._on_recompilation_finished(False, str(error))
+                return
+            edit_epoch = self.edit_epoch
+            worker = LatexRecompileWorker(code, target_path, parent=self, actor=actor, context=context,
+                                          restore_scope=restore_scope)
             self._recompile_worker = worker
 
             def finished(success, result):
                 if self._recompile_worker is not worker:
                     return
-                if self.media_context() == (actor, context) and self.get_latex_code().strip() == code:
+                if (self.media_context() == (actor, context) and self.get_latex_code().strip() == code
+                        and self.edit_epoch == edit_epoch):
                     self._on_recompilation_finished(success, result)
                 else:
                     self.btn_recompile.setEnabled(True)
@@ -327,6 +344,12 @@ class LatexEditorWidget(QWidget):
             worker = self._recompile_worker = LatexRecompileWorker(code, target_path, parent=self)
             worker.compilation_finished.connect(self._on_recompilation_finished)
         worker.start()
+
+    def invalidate_media_results(self):
+        self.edit_epoch += 1
+        for worker in (self._recompile_worker, self._export_worker):
+            if worker is not None and worker.isRunning():
+                worker.requestInterruption()
 
     def _clear_recompile(self, worker):
         if self._recompile_worker is worker:
@@ -414,6 +437,7 @@ class LatexEditorWidget(QWidget):
             return self._export_pdf()
         elif clicked == btn_discard:
             self.is_dirty = False
+            self.persist_draft(self._initial_code)
             return True
         else:
             return False
@@ -423,7 +447,7 @@ class LatexEditorWidget(QWidget):
             self.close_requested.emit()
 
     def _compile_for_export(self, code, destination):
-        from app.workers.media_client import enabled
+        from app.workers.media_client import MediaClient, enabled
         if not enabled():
             from app.services.reasoning.latex_client import compile_custom_latex_pdf
             return compile_custom_latex_pdf(code, destination)
@@ -431,17 +455,30 @@ class LatexEditorWidget(QWidget):
         from PyQt6.QtCore import QEventLoop
         actor, context = self.media_context()
         loop, result = QEventLoop(self), []
-        worker = LatexRecompileWorker(code, destination, parent=self, actor=actor, context=context)
-        self._export_worker = worker
-        worker.compilation_finished.connect(lambda *values: result.extend(values))
-        worker.finished.connect(loop.quit)
-        worker.start()
-        loop.exec()
-        worker.deleteLater()
-        self._export_worker = None
-        if self.media_context() != (actor, context) or self.get_latex_code().strip() != code:
-            return None
-        return tuple(result) if result else (False, "The export worker did not report a result.")
+        restore_scope = self.prepare_recovery()
+        edit_epoch = self.edit_epoch
+        from pathlib import Path
+        with tempfile.TemporaryDirectory(prefix="kestrel-latex-export-") as directory:
+            staging = Path(directory) / "export.pdf"
+            worker = LatexRecompileWorker(code, str(staging), parent=self, actor=actor, context=context,
+                                          restore_scope=restore_scope)
+            self._export_worker = worker
+            worker.compilation_finished.connect(lambda *values: result.extend(values))
+            worker.finished.connect(loop.quit)
+            worker.start()
+            loop.exec()
+            stopped = worker.isInterruptionRequested()
+            worker.deleteLater()
+            self._export_worker = None
+            if (stopped or self.media_context() != (actor, context) or self.get_latex_code().strip() != code
+                    or self.edit_epoch != edit_epoch):
+                return None
+            if not result:
+                return False, "The export worker did not report a result."
+            if not result[0]:
+                return tuple(result)
+            MediaClient.write_output(destination, staging.read_bytes())
+            return True, destination
 
     def _export_pdf(self) -> bool:
         if self._export_worker is not None:

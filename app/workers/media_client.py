@@ -70,7 +70,55 @@ class MediaClient:
     def _encode(value):
         return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False, ensure_ascii=True)
 
-    def _reserve(self, alias, kind, payload):
+    @staticmethod
+    def document_hash(value):
+        return hashlib.sha256(MediaClient._encode(value).encode("ascii")).hexdigest()
+
+    @staticmethod
+    def _latex_tables(db):
+        db.execute("CREATE TABLE IF NOT EXISTS latex_restore (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+                   " alias TEXT UNIQUE NOT NULL, notebook TEXT NOT NULL, scope TEXT NOT NULL,"
+                   " draft_hash TEXT NOT NULL)")
+        db.execute("CREATE TABLE IF NOT EXISTS latex_drafts (notebook TEXT PRIMARY KEY, source TEXT NOT NULL)")
+
+    def save_latex_draft(self, notebook, source):
+        if not notebook or len(source.encode("utf-8")) > LIMITS["tex"]:
+            raise MediaClientError("The LaTeX source could not be recorded for restart.")
+        from contextlib import closing
+        try:
+            with closing(self._connect()) as db, db:
+                self._latex_tables(db)
+                db.execute("INSERT INTO latex_drafts VALUES (?, ?) ON CONFLICT(notebook) "
+                           "DO UPDATE SET source=excluded.source", (notebook, source))
+        except sqlite3.Error as error:
+            raise MediaClientError("The local LaTeX draft was not saved.") from error
+
+    def latex_recovery(self, notebook, scope):
+        """Return the draft and newest compatible alias. Never promote older work."""
+        from contextlib import closing
+        try:
+            with closing(self._connect()) as db:
+                self._latex_tables(db)
+                draft = db.execute("SELECT source FROM latex_drafts WHERE notebook=?", (notebook,)).fetchone()
+                source = draft[0] if draft else None
+                row = db.execute("SELECT r.*, i.envelope FROM latex_restore r JOIN aliases a ON a.alias=r.alias "
+                                 "JOIN intents i ON i.id=a.id WHERE r.notebook=? ORDER BY r.seq DESC LIMIT 1",
+                                 (notebook,)).fetchone()
+                if (row is None or row["scope"] != scope or
+                        row["draft_hash"] != self.document_hash(source)):
+                    return source, None
+                envelope = json.loads(row["envelope"])
+                payload = envelope["payload"]
+                if (envelope["kind"] not in {"latex", "compilation"} or envelope["target"] != "local"
+                        or payload.get("notebook_id") != notebook):
+                    raise MediaClientError("The original LaTeX job does not match this notebook.")
+                if envelope["kind"] == "compilation" and (source is None or source.strip() != payload["latex_code"]):
+                    return source, None
+                return source, row["alias"]
+        except (sqlite3.Error, KeyError, TypeError, ValueError) as error:
+            raise MediaClientError("The local LaTeX journal could not be read safely.") from error
+
+    def _reserve(self, alias, kind, payload, restore_scope=None):
         payload = dict(payload)
         payload.pop("request_id", None)
         semantic = self._encode([kind, payload])
@@ -92,6 +140,17 @@ class MediaClient:
                     db.execute("INSERT INTO intents VALUES (?, ?, ?, NULL, 0)", (request_id, fingerprint, envelope))
                     prior = db.execute("SELECT * FROM intents WHERE id=?", (request_id,)).fetchone()
                 db.execute("INSERT INTO aliases VALUES (?, ?)", (alias, prior["id"]))
+            if restore_scope is not None:
+                notebook = payload.get("notebook_id")
+                if kind not in {"latex", "compilation"} or not notebook:
+                    raise MediaClientError("This LaTeX job has no saved notebook context.")
+                self._latex_tables(db)
+                draft = db.execute("SELECT source FROM latex_drafts WHERE notebook=?", (notebook,)).fetchone()
+                source = draft[0] if draft else None
+                if kind == "compilation" and (source is None or source.strip() != payload["latex_code"]):
+                    raise MediaClientError("The saved LaTeX source changed before submission.")
+                db.execute("INSERT OR IGNORE INTO latex_restore (alias, notebook, scope, draft_hash)"
+                           " VALUES (?, ?, ?, ?)", (alias, notebook, restore_scope, self.document_hash(source)))
             return dict(prior)
 
     def _read(self, alias):
@@ -145,10 +204,12 @@ class MediaClient:
         return response
 
     def run(self, alias, kind=None, payload=None, *, stopped=lambda: False,
-            pause, progress=lambda *_: None, context=None):
+            pause, progress=lambda *_: None, context=None, restore_scope=None, observe_only=False):
         """Any repeat uses the same id and target; no fallback or automatic replacement."""
         try:
-            record = self._reserve(alias, kind, payload) if kind else self._read(alias)
+            if observe_only and kind:
+                raise MediaClientError("Reopening must never submit new media work.")
+            record = self._reserve(alias, kind, payload, restore_scope=restore_scope) if kind else self._read(alias)
             envelope = json.loads(record["envelope"])
             if context is not None and envelope["payload"].get("notebook_id") != context[0]:
                 raise MediaClientError("The media request does not belong to this board.")
@@ -164,6 +225,8 @@ class MediaClient:
                         try:
                             response = self._request("GET", "/requests/" + record["id"])
                         except MediaClientError as error:
+                            if observe_only and error.status == 404:
+                                raise MediaClientError("No accepted job was found for this saved request. Nothing was resubmitted.", 404)
                             if error.status != 404 or stopped():
                                 raise
                             response = self._request("POST", "/jobs", record["envelope"])
@@ -224,7 +287,7 @@ class MediaClient:
         return output
 
     def save_playback(self, alias, data, extension="mp4"):
-        if extension not in {"mp4", "md"}:
+        if extension not in {"mp4", "md", "pdf"}:
             raise MediaClientError("Unexpected playback artifact type.")
         directory = self.root / "media-desktop-playback"
         if directory.resolve() != directory:
