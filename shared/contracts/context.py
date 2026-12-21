@@ -81,6 +81,7 @@ class RequestTrace(ContractModel):
     created_at: float = Field(default_factory=time.time)
 
 class ContextRequest(RequestTrace):
+    material_id: Optional[StableId] = None
     user_id: Optional[StableId] = None
     scope: ContextScope = Field(default=ContextScope.SELECTION)
     canvas_context: Optional[CanvasContext] = None

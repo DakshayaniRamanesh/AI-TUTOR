@@ -11,6 +11,9 @@ class NodeType(str, Enum):
     NOTEBOOK = "NOTEBOOK"
     EXERCISE = "EXERCISE"
     EXAMPLE = "EXAMPLE"
+    TECHNIQUE = "TECHNIQUE"
+    FORMULA = "FORMULA"
+    THEOREM = "THEOREM"
 
 class RelationType(str, Enum):
     PART_OF = "PART_OF"

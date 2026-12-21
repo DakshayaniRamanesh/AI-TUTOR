@@ -84,6 +84,15 @@ class TutorOrchestrator:
         anchors: List[CanvasAnchor],
         citations: List[CitationChip]
     ) -> TutorResponse:
+        if request.recognition_ambiguities or (request.recognition_confidence is not None and request.recognition_confidence < 0.7):
+            return TutorResponse(
+                request_id=request.request_id, subject_id=request.subject_id,
+                notebook_id=request.notebook_id, session_id=request.session_id, attempt_id=request.attempt_id,
+                canvas_revision=request.canvas_revision, semantic_block_id=request.semantic_block_id,
+                tutor_mode=TutorMode.AUTO_CHECK if request.tutor_mode == 'AUTO_CHECK' else TutorMode.CHECK_STEP,
+                verdict=ValidationVerdict.UNKNOWN, feedback_text='Recognition is uncertain. Review and confirm the text before checking this step.',
+                anchors=anchors, citations=citations,
+            )
         replay_step = self.repo.get_step_for_request(request.attempt_id, request.request_id) if request.attempt_id else None
         if replay_step and replay_step.recognized_text != current_text:
             raise ValueError("Request identity reused with different mathematical content")

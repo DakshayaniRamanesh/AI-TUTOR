@@ -32,7 +32,11 @@ class ApiRequestUnresolved(Exception):
 
 
 def normalized_request(request):
-    return request.model_dump(mode='json', exclude={'created_at'})
+    value = request.model_dump(mode='json', exclude={'created_at'})
+    # Preserve pre-native receipt fingerprints when no document scope was supplied.
+    if value.get('material_id') is None:
+        value.pop('material_id', None)
+    return value
 
 
 def snapshot_descriptor(request):

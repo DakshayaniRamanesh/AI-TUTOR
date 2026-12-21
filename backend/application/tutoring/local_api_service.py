@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from backend.application.context.context_builder import ContextBuilder
 from backend.application.knowledge.graph_query_service import GraphQueryService
 from backend.application.tutoring.orchestrator import TutorOrchestrator
-from backend.infrastructure.persistence.database import User, Subject, Notebook
+from backend.infrastructure.persistence.database import User, Subject, Notebook, Material
 from backend.infrastructure.persistence.learning import LearningSession, ProblemAttempt, SessionStatus, AttemptStatus
 from backend.infrastructure.persistence.repositories import MemoryRepository
 from backend.infrastructure.retrieval.subject_search_service import SubjectSearchService
@@ -104,6 +104,10 @@ class LocalTutorService:
                     raise TutorScopeError()
             if require_active and (session.status != SessionStatus.ACTIVE or attempt.status != AttemptStatus.IN_PROGRESS):
                 raise TutorRevisionError()
+            if require_active and request.material_id is not None:
+                material = db.get(Material, request.material_id)
+                if material is None or material.subject_id != notebook.subject_id or notebook.subject_id is None:
+                    raise TutorScopeError()
 
     def current_snapshot(self, request):
         with self._requests:

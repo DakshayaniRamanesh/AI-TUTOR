@@ -123,10 +123,12 @@ class ContextBuilder:
         search_query = request.user_query or current_work_text or ""
         
         if request.subject_id and search_query.strip():
+            material_filter = {'material_id': request.material_id} if request.material_id is not None else {}
             raw_hits = self.search_service.search(
                 subject_id=request.subject_id,
                 query_text=search_query,
-                top_k=4
+                top_k=4,
+                **material_filter
             )
             diagnostic_reasons.append("Retrieval mode: " + str(getattr(self.search_service, "last_retrieval_mode", "injected_adapter")))
             total_chars = 0
