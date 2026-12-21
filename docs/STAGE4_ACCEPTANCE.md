@@ -60,21 +60,30 @@ The candidate also ran natively with the guarded test-only
 actor/database, and exact ephemeral localhost listeners; defaults are unchanged.
 The native workspace accepted a new synthetic subject, listed its valid PDF as
 `STORED` / not indexed, rejected a malformed PDF without adding a row, and
-removed the valid row after confirmation. The native Knowledge Map opened before
-a concept was seeded. After creating and reopening a subject notebook, deleting
-its subject returned “This subject has dependent records and was not deleted.”
-Loopback and automated tests separately exercised resource byte retrieval,
-indexed lexical lookup, position writes and read-only learning history. This
-does not claim native seeded graph drag/reopen, all resource open/missing/foreign
-cases, or every subject deletion case.
+removed the valid row after confirmation. Re-uploading the valid PDF and using
+Open displayed its one page in the native Kestrel PDF tab. The native Knowledge
+Map opened before a concept was seeded. After creating and reopening a subject
+notebook, deleting its subject returned “This subject has dependent records and
+was not deleted.” A second, empty subject was deleted from the desktop and
+disappeared from the list while the populated subject remained. Loopback and
+automated tests separately exercised resource byte retrieval, indexed lexical
+lookup, position writes and read-only learning history. This does not claim
+native seeded graph drag/reopen or all missing/foreign/derived resource cases.
 
-Native direct Ask displayed `Answer: 4` for `2+2`. Opt-in native Ask displayed
-its guidance card and wrote one receipt in the disposable database. Native
-`/abandon-tutor` displayed “There is no pending local tutor operation.” That
-proves command routing, not recovery of a live pending request. Real localhost
-service smoke passed Check Step, Ask, Explain and the test separately checks
-only Check Step wrote a reasoning row; native Check Step, Auto Check, Explain
-and live pending abandonment are not yet signed off.
+Native direct Ask displayed `Answer: 4` for `2+2`. Native opt-in Ask and Explain
+displayed guidance cards; read-only inspection confirmed successful owned
+`ASK` and `EXPLAIN` receipts and neither added a reasoning step. The native
+`/abandon-tutor` command was exercised against the same live localhost service:
+no pending journal showed the idle message; a Check Step request withheld
+before delivery was abandoned, retaining the original `NOT_STARTED` receipt
+with `BEFORE_EXECUTION` and zero steps; a completed Check Step with only its
+reply deliberately withheld showed that nothing was cancelled or repeated.
+That preserved the original `SUCCEEDED` receipt, kept exactly one reasoning
+step and cleared the pending journal. The fault was injected only at desktop
+transport delivery, not into tutor logic. Native pen/selection-triggered
+Check Step and Auto Check, and native uncertain-after-execution recovery,
+remain open. The real localhost service smoke passed Check Step, Ask and
+Explain, with automated tests also covering uncertainty and late delivery.
 
 Final no-provider rerun: API/editor/LaTeX parser **169 passed**;
 reasoning/contracts **70 passed, 2 existing strict xfails**; full integration
