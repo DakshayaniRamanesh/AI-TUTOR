@@ -9,6 +9,19 @@ class ApiStateConflict(Exception):
     pass
 
 
+def operation_fingerprint(request):
+    mode = request.tutor_mode
+    if mode in {'CHECK_STEP', 'AUTO_CHECK'}:
+        mode = 'STEP'
+    if mode in {'ASK', 'EXPLAIN'}:
+        mode = 'GUIDANCE'
+    return fingerprint({
+        'notebook': request.notebook_id,
+        'mode': mode,
+        'text': ' '.join((request.recognized_content or request.user_query or '').split()),
+    })
+
+
 class ApiRequestUnresolved(Exception):
     def __init__(self, code):
         self.code = code
@@ -93,10 +106,28 @@ class ApiStateRepository:
             if receipt:
                 if receipt.fingerprint != digest:
                     raise ApiStateConflict()
+                if receipt.abandonment:
+                    raise ApiRequestUnresolved('REQUEST_ABANDONED')
                 if receipt.status == 'SUCCEEDED':
                     return receipt.response_json
                 # Never guess whether a crashed/failed provider operation can be rerun.
                 raise ApiRequestUnresolved(receipt.error_code or 'REQUEST_PENDING')
+            base = db.query(ApiRequestReceipt).filter_by(actor_id=request.user_id)
+            if base.filter_by(attempt_id=request.attempt_id, abandonment='OUTCOME_UNCERTAIN').first():
+                raise ApiRequestUnresolved('ATTEMPT_UNCERTAIN')
+            intent = operation_fingerprint(request)
+            matching = base.filter_by(intent_key=intent)
+            if matching.filter(ApiRequestReceipt.abandonment.is_not(None)).first():
+                raise ApiRequestUnresolved('REQUEST_ABANDONED')
+            unresolved = ApiRequestReceipt.status.in_(('PENDING', 'QUEUED', 'RUNNING'))
+            failed_unknown = (ApiRequestReceipt.status == 'FAILED') & (
+                ApiRequestReceipt.error_code.is_(None) | ApiRequestReceipt.error_code.not_in(
+                    ('PROVIDER_NOT_CONFIGURED', 'STALE_BEFORE_EXECUTION')))
+            if matching.filter(ApiRequestReceipt.abandonment.is_(None), unresolved | failed_unknown).first():
+                raise ApiRequestUnresolved('REQUEST_PENDING')
+            if base.filter_by(attempt_id=request.attempt_id, abandonment=None).filter(
+                    unresolved | failed_unknown).first():
+                raise ApiRequestUnresolved('REQUEST_PENDING')
             token = getattr(request, 'snapshot_id', None)
             if require_snapshot or token:
                 head = db.get(ApiBoardHead, (request.user_id, request.notebook_id))
@@ -109,7 +140,7 @@ class ApiStateRepository:
                     raise ApiStateConflict()
             db.add(ApiRequestReceipt(actor_id=request.user_id, request_id=request.request_id,
                 notebook_id=request.notebook_id, attempt_id=request.attempt_id,
-                fingerprint=digest, status='PENDING'))
+                fingerprint=digest, intent_key=intent, status='QUEUED'))
             db.commit()
             return None
 
@@ -123,13 +154,50 @@ class ApiStateRepository:
             if (receipt.notebook_id != request.notebook_id or receipt.attempt_id != request.attempt_id
                     or receipt.fingerprint != fingerprint(normalized_request(request))):
                 raise ApiStateConflict()
-            return receipt.status, receipt.response_json, receipt.error_code
+            return receipt.status, receipt.response_json, receipt.error_code, receipt.abandonment
+
+    def mark_running(self, request):
+        with self.Session() as db:
+            self._write_lock(db)
+            receipt = db.get(ApiRequestReceipt, (request.user_id, request.request_id))
+            if receipt is None or receipt.status != 'QUEUED' or receipt.abandonment:
+                raise ApiStateConflict()
+            receipt.status = 'RUNNING'
+            db.commit()
+
+    def abandon_request(self, request):
+        # Serialize with reservations, and require the service execution lock.
+        digest = fingerprint(normalized_request(request))
+        key = (request.user_id, request.request_id)
+        with self.Session() as db:
+            self._write_lock(db)
+            receipt = db.get(ApiRequestReceipt, key)
+            if receipt is None:
+                receipt = ApiRequestReceipt(actor_id=request.user_id, request_id=request.request_id,
+                    notebook_id=request.notebook_id, attempt_id=request.attempt_id,
+                    fingerprint=digest, status='NOT_STARTED')
+                db.add(receipt)
+            elif receipt.fingerprint != digest:
+                raise ApiStateConflict()
+            elif receipt.abandonment or receipt.status == 'SUCCEEDED':
+                return
+            elif receipt.status == 'PENDING':
+                # Previous deployments did not own the execution lock.
+                raise ApiRequestUnresolved('LEGACY_REQUEST_UNCERTAIN')
+
+            before_work = receipt.status in {'NOT_STARTED', 'QUEUED'} or (
+                receipt.status == 'FAILED' and receipt.error_code in {
+                    'PROVIDER_NOT_CONFIGURED', 'STALE_BEFORE_EXECUTION',
+                })
+            receipt.abandonment = 'BEFORE_EXECUTION' if before_work else 'OUTCOME_UNCERTAIN'
+            receipt.intent_key = operation_fingerprint(request)
+            db.commit()
 
     def finish_request(self, request, response=None, error_code=None):
         with self.Session() as db:
             self._write_lock(db)
             receipt = db.get(ApiRequestReceipt, (request.user_id, request.request_id))
-            if receipt is None or receipt.status != 'PENDING':
+            if receipt is None or receipt.status not in {'QUEUED', 'RUNNING'} or receipt.abandonment:
                 raise ApiStateConflict()
             receipt.status = 'SUCCEEDED' if response is not None else 'FAILED'
             receipt.response_json = response.model_dump_json() if response is not None else None

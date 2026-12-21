@@ -2505,6 +2505,44 @@ class MainWindow(QMainWindow):
         if not question or not str(question).strip():
             return
         q = str(question).strip()
+        if q == '/abandon-tutor':
+            import os
+            import uuid
+            from types import SimpleNamespace
+            from app.workers.local_tutor_transport import LocalTutorTransport
+            from app.workers.tutor_worker import TutorAskWorker
+            from shared.contracts.context import ContextRequest
+
+            if os.environ.get('KESTREL_TUTOR_TRANSPORT') != 'local-api':
+                self._on_auto_ai_failed('Local tutor API transport is disabled.')
+                return
+            request = ContextRequest(
+                request_id=str(uuid.uuid4()), user_id=getattr(self, 'current_user_id', None),
+                subject_id=getattr(self, 'current_subject_id', None),
+                notebook_id=getattr(self, '_current_notebook_id', None),
+                session_id=getattr(self, 'current_learning_session_id', None),
+                attempt_id=getattr(self, 'current_attempt_id', None),
+                canvas_revision=getattr(self.scene, 'revision', None), tutor_mode='ASK',
+            )
+            from .items.answer_bubble import AnswerBubble
+            recovery = AnswerBubble(title='Tutor recovery', full_text='Checking the earlier operation…')
+            recovery.setPos(self.view.mapToScene(self.view.viewport().rect().center()))
+            self.scene.addItem(recovery)
+            self._register_active_request('tutor_recovery', request)
+            worker = TutorAskWorker(request, SimpleNamespace(
+                process_request=LocalTutorTransport(os.environ).abandon_pending), parent=self)
+            def show_result(message, error=False):
+                if not self._is_request_stale('tutor_recovery', worker.request):
+                    recovery.update_solution('Tutor recovery', message)
+                elif recovery.scene() == self.scene:
+                    self.scene.removeItem(recovery)
+                self._complete_active_request('tutor_recovery', worker.request.request_id)
+            worker.finished.connect(lambda result: show_result(result.feedback_text))
+            worker.error.connect(lambda error: show_result(error, True))
+            worker.completed.connect(lambda: self._solver_workers.remove(worker) if worker in self._solver_workers else None)
+            self._solver_workers.append(worker)
+            worker.start()
+            return
 
         # Compute position
         if target_pos:

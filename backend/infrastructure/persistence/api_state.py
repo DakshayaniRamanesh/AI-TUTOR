@@ -36,4 +36,6 @@ class ApiRequestReceipt(Base):
     status = Column(String, nullable=False)
     response_json = Column(Text, nullable=True)
     error_code = Column(String, nullable=True)
+    abandonment = Column(String, nullable=True)
+    intent_key = Column(String, nullable=True, index=True)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)

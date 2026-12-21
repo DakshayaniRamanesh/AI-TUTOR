@@ -64,7 +64,7 @@ class LocalTutorTransport:
         self.settings = settings
         self.post = post
 
-    def _config(self, request):
+    def _config(self, request, *, require_context=True):
         owner = self.settings.get('KESTREL_API_ACTOR_ID', '').strip()
         root_value = self.settings.get('KESTREL_DATA_ROOT', '')
         root = Path(root_value).expanduser()
@@ -75,7 +75,7 @@ class LocalTutorTransport:
         if (not owner or owner != request.user_id or not root_value or not root.is_absolute()
                 or not root.is_dir() or not 1 <= port <= 65535):
             raise TutorTransportError('The local tutor needs an owned actor, an explicit data root, and a valid port.')
-        if not all((request.notebook_id, request.session_id, request.attempt_id)):
+        if require_context and not all((request.notebook_id, request.session_id, request.attempt_id)):
             raise TutorTransportError('Open a notebook and start a learning attempt for the local tutor.')
         return port, root / ('desktop-tutor-pending-' + hashlib.sha256(owner.encode()).hexdigest() + '.json')
 
@@ -101,14 +101,19 @@ class LocalTutorTransport:
         except OSError as error:
             raise TutorTransportError('Could not clear the local tutor journal safely.') from error
 
-    def _poll(self, port, path, new_body):
+    @staticmethod
+    def _journal_payload(path, actor):
         try:
             with path.open(encoding='utf-8') as pending:
                 original = json.loads(pending.read(_LIMIT + 1))
-            if not isinstance(original, dict) or original.get('user_id') != new_body.get('user_id'):
+            if not isinstance(original, dict) or original.get('user_id') != actor:
                 raise ValueError('Unexpected operation owner')
         except (OSError, ValueError) as error:
             raise TutorTransportError('An earlier local tutor operation needs reconciliation. Nothing was submitted.') from error
+        return original
+
+    def _poll(self, port, path, new_body):
+        original = self._journal_payload(path, new_body.get('user_id'))
         status, data = self._call(port, 'tutor/status', original)
         if status != 200 or any(data.get(key) != original.get(key) for key in (
             'request_id', 'snapshot_id', 'canvas_revision', 'semantic_block_id', 'group_revision',
@@ -121,10 +126,47 @@ class LocalTutorTransport:
             if {k: v for k, v in original.items() if k != 'snapshot_id'} == new_body:
                 return result
             raise TutorTransportError('The previous local tutor operation completed. No new request was sent.')
+        if state == 'ABANDONED':
+            self._clear(path)
+            raise TutorTransportError('The previous operation was abandoned. No new request was sent.')
         if state == 'REJECTED':
             self._clear(path)
             raise TutorTransportError('The previous local tutor operation was rejected. No new request was sent.')
-        raise TutorTransportError('An earlier local tutor operation is still unresolved. Nothing was submitted.')
+        raise TutorTransportError('The earlier operation is unresolved. Use /abandon-tutor to abandon it explicitly.')
+
+    def abandon_pending(self, request):
+        port, path = self._config(request, require_context=False)
+        with _journal_lock(path):
+            if not path.exists():
+                return self._recovery_feedback(request, 'There is no pending local tutor operation.')
+            original = self._journal_payload(path, request.user_id)
+            status, result = self._call(port, 'tutor/abandon', original)
+            if status == 409:
+                detail = {
+                    'REQUEST_ACTIVE_OR_LOCKED': 'The tutor may still be running. Nothing was abandoned.',
+                    'LEGACY_REQUEST_UNCERTAIN': 'This older request did not track execution. It remains blocked.',
+                }.get(result.get('code'), 'The prior operation could not be safely abandoned.')
+                raise TutorTransportError(detail)
+            if status != 200 or any(result.get(key) != original.get(key) for key in (
+                'request_id', 'snapshot_id', 'canvas_revision', 'semantic_block_id', 'group_revision',
+            )):
+                raise TutorTransportError('Could not verify abandonment. The original journal is unchanged.')
+            if result['state'] == 'COMPLETED' and isinstance(result.get('response'), dict):
+                self._response(result['response'], original)
+                text = 'The earlier operation had already completed. No work was cancelled or repeated.'
+            elif result['state'] == 'ABANDONED' and result.get('abandonment') == 'BEFORE_EXECUTION':
+                text = 'Abandoned before tutor work began. You can start a different request.'
+            elif result['state'] == 'ABANDONED' and result.get('abandonment') == 'OUTCOME_UNCERTAIN':
+                text = ('The result was abandoned, not cancelled. Earlier work may have occurred. '
+                        'Use a different attempt for new work.')
+            else:
+                raise TutorTransportError('No durable abandonment was confirmed.')
+            self._clear(path)
+            return self._recovery_feedback(request, text)
+
+    @staticmethod
+    def _recovery_feedback(request, text):
+        return TutorResponse(request_id=request.request_id, tutor_mode='ASK', feedback_text=text)
 
     def process_request(self, request):
         port, path = self._config(request)
@@ -167,7 +209,9 @@ class LocalTutorTransport:
                 result = self._response(data, original)
                 self._clear(path)
                 return result
-            if status in {400, 403, 415, 422}:
+            if status in {400, 403, 415, 422} or (status == 409 and data.get('code') in {
+                'REQUEST_ABANDONED', 'ATTEMPT_UNCERTAIN',
+            }):
                 self._clear(path)
                 raise TutorTransportError('The local tutor API rejected this request before execution.')
         except TutorTransportError:

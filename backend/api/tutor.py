@@ -43,9 +43,10 @@ class TutorRequestStatus(BaseModel):
     canvas_revision: int
     semantic_block_id: Optional[StableId]
     group_revision: Optional[int]
-    state: Literal['NOT_RECORDED', 'COMPLETED', 'REJECTED', 'UNRESOLVED']
+    state: Literal['NOT_RECORDED', 'COMPLETED', 'REJECTED', 'UNRESOLVED', 'ABANDONED']
     error_code: Optional[str] = None
     response: Optional[LocalTutorResponse] = None
+    abandonment: Optional[Literal['BEFORE_EXECUTION', 'OUTCOME_UNCERTAIN']] = None
     retryable: Literal[False] = False
 
 
@@ -71,6 +72,14 @@ def register_tutor_route(app, service, require_local_json):
             return failure(503, code or 'PROVIDER_FAILED', 'The requested tutor provider operation is unavailable.', request_id)
         if isinstance(error, TutorRevisionError) or code in {'CONTEXT_CONFLICT', 'STALE_BEFORE_EXECUTION'}:
             return failure(409, 'CONTEXT_CONFLICT', 'Request conflicts with stored reasoning or revision context.', request_id)
+        recovery_errors = {
+            'REQUEST_ABANDONED': 'The earlier operation was abandoned and cannot be replayed.',
+            'ATTEMPT_UNCERTAIN': 'This attempt may contain interrupted work. Open a different attempt for new work.',
+            'REQUEST_ACTIVE_OR_LOCKED': 'The local execution lock is busy or unavailable. Nothing was abandoned.',
+            'LEGACY_REQUEST_UNCERTAIN': 'This older pending receipt predates execution tracking. Nothing was abandoned.',
+        }
+        if code in recovery_errors:
+            return failure(409, code, recovery_errors[code], request_id)
         if code == 'REQUEST_PENDING':
             return failure(409, code, 'A prior operation is unresolved; it will not be executed again automatically.', request_id)
         return failure(500, 'TUTOR_INTERNAL_ERROR', 'Tutoring could not be completed.', request_id)
@@ -94,8 +103,16 @@ def register_tutor_route(app, service, require_local_json):
     @app.post('/api/v1/tutor/status', response_model=TutorRequestStatus,
         dependencies=[Depends(require_local_json)])
     def tutor_status(payload: LocalTutorRequest):
+        return receipt_response(payload, service.request_status)
+
+    @app.post('/api/v1/tutor/abandon', response_model=TutorRequestStatus,
+        dependencies=[Depends(require_local_json)])
+    def tutor_abandon(payload: LocalTutorRequest):
+        return receipt_response(payload, service.abandon_request)
+
+    def receipt_response(payload, action):
         try:
-            result = service.request_status(payload)
+            result = action(payload)
             response = result.pop('response', None)
             return TutorRequestStatus(
                 **result, request_id=payload.request_id, snapshot_id=payload.snapshot_id,

@@ -4,6 +4,7 @@ Actor binding is a development context, not remote authentication. No state is
 created on behalf of an unknown user/notebook/session/attempt.
 """
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 from backend.application.context.context_builder import ContextBuilder
@@ -15,6 +16,7 @@ from backend.infrastructure.persistence.repositories import MemoryRepository
 from backend.infrastructure.retrieval.subject_search_service import SubjectSearchService
 from backend.infrastructure.persistence.api_receipts import ApiStateRepository, ApiStateConflict, ApiRequestUnresolved
 from shared.contracts.tutoring import TutorResponse
+from shared.local_file_lock import FileLockError, exclusive_file_lock
 
 
 class TutorScopeError(Exception):
@@ -66,6 +68,7 @@ class LocalTutorService:
         self.repo = MemoryRepository(session_factory)
         self.state = ApiStateRepository(session_factory)
         self.require_snapshot = require_snapshot
+        self._execution_lock = Path(str(Path(db_path).resolve()) + '.tutor-execution.lock')
         self.provider = _ObservedProvider(provider) if provider is not None else None
         # Never construct a live vector client or provider for this composition.
         lexical_only = SimpleNamespace(embeddings=SimpleNamespace(_available=False),
@@ -139,7 +142,9 @@ class LocalTutorService:
             raise TutorRevisionError() from None
         if receipt is None:
             return dict(state='NOT_RECORDED')
-        status, body, code = receipt
+        status, body, code, abandonment = receipt
+        if abandonment:
+            return dict(state='ABANDONED', abandonment=abandonment)
         if status == 'SUCCEEDED' and body is not None:
             return dict(state='COMPLETED', response=TutorResponse.model_validate_json(body))
         if status == 'FAILED' and code in {'PROVIDER_NOT_CONFIGURED', 'STALE_BEFORE_EXECUTION'}:
@@ -149,7 +154,30 @@ class LocalTutorService:
         known_codes = {'PROVIDER_FAILED', 'TUTOR_INTERNAL_ERROR', 'CONTEXT_CONFLICT'}
         return dict(state='UNRESOLVED', error_code=code if code in known_codes else 'REQUEST_PENDING')
 
+    def abandon_request(self, request):
+        self._authorize(request, require_active=False)
+        self._validate_descriptor(request)
+        try:
+            with exclusive_file_lock(self._execution_lock):
+                self.state.abandon_request(request)
+        except FileLockError:
+            raise TutorRequestStateError('REQUEST_ACTIVE_OR_LOCKED') from None
+        except ApiStateConflict:
+            raise TutorRevisionError() from None
+        except ApiRequestUnresolved as error:
+            raise TutorRequestStateError(error.code) from None
+        return self.request_status(request)
+
     def process_request(self, request):
+        self._authorize(request)
+        with self._requests:
+            try:
+                with exclusive_file_lock(self._execution_lock):
+                    return self._process_request(request)
+            except FileLockError:
+                raise TutorRequestStateError('REQUEST_PENDING') from None
+
+    def _process_request(self, request):
         if request.tutor_mode not in self.supported_modes:
             raise TutorInputError()
         if not all((request.user_id, request.notebook_id, request.session_id, request.attempt_id)):
@@ -180,6 +208,7 @@ class LocalTutorService:
                     replay = self.repo.get_step_for_request(request.attempt_id, request.request_id)
                     if revisions and request.group_revision < max(revisions) and replay is None:
                         raise TutorRevisionError()
+                self.state.mark_running(request)
                 started = True
                 response = self.orchestrator.process_request(request)
                 if self.provider and self.provider.error is not None:

@@ -29,7 +29,9 @@ def create_local_tutor_app():
     from backend.application.tutoring.local_api_service import LocalTutorService
     from sqlalchemy import inspect
     required = {'api_board_snapshots', 'api_board_heads', 'api_request_receipts'}
-    if not required.issubset(inspect(get_engine()).get_table_names()):
+    schema = inspect(get_engine())
+    if not required.issubset(schema.get_table_names()) or not {'abandonment', 'intent_key'}.issubset(
+            column['name'] for column in schema.get_columns('api_request_receipts')):
         raise RuntimeError('The local tutor schema is not ready; migrate a disposable database explicitly before starting.')
     from backend.api.v1 import create_app
     return create_app(tutor_service=LocalTutorService(get_session_factory(), actor, path))

@@ -65,3 +65,44 @@ receipt interruptions are injected. The worker cancellation test uses
 offscreen Qt. No live provider, full GUI run, public HTTP service, deployment,
 or Kotlin work was performed. Desktop transport, owned resources and durable
 media are still open.
+
+## Explicit abandonment
+
+In the opt-in desktop, enter `/abandon-tutor` in the existing Ask bar. It sends
+the exact journaled request to `POST /api/v1/tutor/abandon`; no new tutor
+request is sent. The same ownership and full original-payload checks as status
+apply. The following rules require one current-version local server, on one
+host, using one SQLite path. Stop older server processes first. Bootstrap only
+against a disposable database migrated to `b3c4d5e6f7a8`; the API never
+migrates a store automatically.
+
+- If no receipt exists, SQLite writes a permanent before-execution tombstone.
+  If work was reserved but never claimed, it is also abandoned before work.
+  A late delivery of the original request cannot run.
+- If the execution lock is busy or unavailable, nothing is abandoned. No
+  timeout or age proves execution has stopped. Read-only status still works.
+- If new-version work was claimed but the handler is no longer holding the
+  host lock, abandonment records **outcome uncertain**. The server retains
+  the original receipt, any error code, and existing domain writes. The
+  affected attempt cannot accept more tutor writes. Exact repeated intent is
+  blocked across new IDs and snapshot tokens, including another attempt in the
+  same notebook; genuinely different work can use an existing different
+  owned attempt. This does not prove that a provider stopped or did not bill.
+- A legacy `PENDING` record predates that execution lock and cannot be safely
+  abandoned through this flow. It remains blocked. The client retains the
+  journal when abandonment cannot be verified.
+- Completed results and original timestamps remain intact. Closing/cancelling
+  a desktop worker or discarding its UI result does not undo execution.
+  After the server confirms abandonment (or existing completion), the desktop
+  clears only its pending marker. Retrying acknowledgment is harmless.
+
+Checkpoint verification in the disposable Windows Python 3.12 environment:
+
+```text
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api
+python scripts/run_stage4_offline.py -q tests/integration/test_persistence_foundation.py tests/integration/test_persistence_compatibility.py
+```
+
+Observed before the guidance change: 87 API tests and eight persistence tests
+passed. Setup uses synthetic SQLite, injected interruption/provider doubles,
+a real two-process local journal lock check, and no external provider contact.
