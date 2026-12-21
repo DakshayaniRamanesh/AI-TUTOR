@@ -230,6 +230,10 @@ class PenechoLassoOverlay(QGraphicsItem):
             except Exception:
                 pass
 
+            from app.workers.media_client import enabled
+            media_notebook = getattr(scene, "notebook_id", None)
+            if enabled():
+                board_id = media_notebook or ""
             payload = build_board_selection_payload(
                 scene=scene,
                 selected_items=self.selected_items,
@@ -249,12 +253,15 @@ class PenechoLassoOverlay(QGraphicsItem):
                 selected_text=prompt,
                 subject_id=subject_id,
                 selection_payload=payload,
+                notebook_id=media_notebook if enabled() else None,
             )
             x, y, w, _ = self._box
             video_item = VideoFloatItem(
                 job_id=job_id,
                 title=f"Selection Video: {prompt[:28]}...",
                 video_url_or_path="",
+                media_actor=getattr(main_window, "current_user_id", None),
+                media_context=(media_notebook,),
             )
             video_item.setPos(x + w + 70, y)
             scene.addItem(video_item)

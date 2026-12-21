@@ -667,7 +667,9 @@ class CanvasScene(QGraphicsScene):
             item = VideoFloatItem(
                 job_id=data.get("job_id", ""),
                 title=data.get("title", "Video"),
-                video_url_or_path=data.get("video_path", "")
+                video_url_or_path=data.get("video_path", ""),
+                media_actor=getattr(self.parent(), "current_user_id", None),
+                media_context=(self.notebook_id,),
             )
             # Restore minimized state
             if data.get("is_minimized") and hasattr(item, 'player_widget'):

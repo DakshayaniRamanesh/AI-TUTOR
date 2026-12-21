@@ -1,4 +1,5 @@
 """Opt-in routes. Existing stateless composition is unchanged."""
+from hashlib import sha256
 import json
 import re
 
@@ -44,7 +45,14 @@ def _call(fn, *args, **kwargs):
 
 
 def register_media_routes(app, jobs, artifacts, configured_kinds=()):
-    boundary = [Depends(_guard)]
+    actor_binding = sha256(jobs.actor.encode("utf-8")).hexdigest()
+
+    def actor_matches(request: Request):
+        expected = request.headers.get("x-kestrel-media-actor")
+        if expected is not None and expected != actor_binding:
+            raise HTTPException(403, "media_actor_mismatch")
+
+    boundary = [Depends(_guard), Depends(actor_matches)]
 
     @app.get(ROOT + "/capabilities", dependencies=boundary)
     def capabilities():

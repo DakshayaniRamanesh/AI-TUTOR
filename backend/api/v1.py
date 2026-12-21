@@ -24,7 +24,7 @@ class Capabilities(BaseModel):
     tutor: Literal["not_exposed", "available_locally"] = "not_exposed"
     ocr: Literal["not_exposed"] = "not_exposed"
     graph: Literal["not_exposed"] = "not_exposed"
-    media: Literal["not_exposed"] = "not_exposed"
+    media: Literal["not_exposed", "owned_jobs"] = "not_exposed"
     provider_configuration: Literal["not_inspected"] = "not_inspected"
     provider_availability: Literal["not_checked"] = "not_checked"
 
@@ -53,7 +53,7 @@ def _require_local_json(request: Request) -> None:
         raise HTTPException(status_code=415, detail="Content-Type must be application/json.")
 
 
-def create_app(tutor_service=None, workspace_service=None) -> FastAPI:
+def create_app(tutor_service=None, workspace_service=None, *, media_exposed=False) -> FastAPI:
     app = FastAPI(title="Kestrel Local API", version="1.0.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -68,7 +68,10 @@ def create_app(tutor_service=None, workspace_service=None) -> FastAPI:
 
     @app.get("/api/v1/capabilities")
     def capabilities() -> Capabilities:
-        return Capabilities(tutor="available_locally" if tutor_service is not None else "not_exposed")
+        return Capabilities(
+            tutor="available_locally" if tutor_service is not None else "not_exposed",
+            media="owned_jobs" if media_exposed else "not_exposed",
+        )
 
     @app.post(
         "/api/v1/reasoning/validate",

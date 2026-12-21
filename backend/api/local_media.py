@@ -15,7 +15,7 @@ def compose_media_app(sessions, actor, root, lock, executors=None):
     if not executors.keys() <= {"lesson", "latex", "compilation"}:
         raise RuntimeError("Unknown local media executor kind.")
     jobs, artifacts = MediaJobs(sessions, actor), MediaArtifacts(root)
-    app = create_app()
+    app = create_app(media_exposed=True)
     if executors:
         worker = Worker(jobs, artifacts, "local", executors, lock)
 

@@ -20,6 +20,8 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 try:
+    if os.environ.get("KESTREL_MEDIA_TRANSPORT") == "local-api":
+        raise ImportError("Legacy media configuration is disabled for the owned transport.")
     from backend.config import BACKEND_URL, MODAL_VIDEO_GENERATE_URL, MODAL_VIDEO_STATUS_URL
 except ImportError:
     BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
@@ -72,7 +74,8 @@ def request_video_generation(
             **{k: v for k, v in kwargs.items() if hasattr(VideoGenerationRequest, k)}
         )
 
-    job_id = request.request_id
+    from app.workers.media_client import enabled, owned_request_id
+    job_id = owned_request_id() if enabled() else request.request_id
     _PENDING_JOBS[job_id] = {
         "prompt": request.explanation_goal,
         "subject_id": request.subject_id,
@@ -129,18 +132,33 @@ def _submit_video_request(job_id: str, job_info: dict) -> tuple[str, dict]:
 _ACTIVE_WORKERS = set()
 
 
+def _portable_selection(node):
+    """Keep canvas content; never send local/remote asset references from item dictionaries."""
+    if isinstance(node, dict):
+        return {
+            key: _portable_selection(value) for key, value in node.items()
+            if key.lower() not in {"path", "filename", "source", "url", "src", "href"}
+            and not key.lower().endswith(("_path", "_url"))
+        }
+    if isinstance(node, list):
+        return [_portable_selection(value) for value in node]
+    return node
+
+
 class ManimVideoPollWorker(QThread):
     """Executes or polls video generation without blocking the Qt event loop."""
 
     status_updated = pyqtSignal(str, str, int)
     video_ready = pyqtSignal(str, str)
     video_failed = pyqtSignal(str, str)
+    notes_ready = pyqtSignal(str, str)
 
-    def __init__(self, job_id: str, prompt: str, parent=None):
+    def __init__(self, job_id: str, prompt: str, parent=None, *, actor=None, context=None):
         # Always initialize with parent=None: QThreads must never be owned by QWidgets
         super().__init__(None)
         self.job_id = job_id
         self.prompt = prompt
+        self.actor, self.context = actor, context
         self._running = True
         _ACTIVE_WORKERS.add(self)
         self.finished.connect(self._on_worker_finished)
@@ -153,6 +171,9 @@ class ManimVideoPollWorker(QThread):
         self._running = False
 
     def run(self):
+        if self.job_id.startswith("media_"):
+            self._run_owned()
+            return
         job_info = _PENDING_JOBS.get(self.job_id, {})
         if job_info.get("needs_submit"):
             self.status_updated.emit(self.job_id, "Connecting to Video Engine...", 5)
@@ -202,6 +223,47 @@ class ManimVideoPollWorker(QThread):
             self.status_updated.emit(self.job_id, "Connecting to Video Engine...", min(40, attempts * 4))
 
         self._run_direct_local(job_info)
+
+    def _run_owned(self):
+        import time
+        from pathlib import Path
+        from app.workers.media_client import MediaClient, MediaClientError, enabled
+        from shared.contracts.owned_media import MAX_SOURCE_PDF
+
+        try:
+            if not enabled():
+                raise MediaClientError("Re-enable the local media transport to recover this request.")
+            client = MediaClient(self.actor)
+            info = _PENDING_JOBS.pop(self.job_id, None)
+            payload = dict(info["request_payload"]) if info else None
+            if payload is not None:
+                source = payload.pop("pdf_path", None)
+                if payload.get("selection_payload") is not None:
+                    payload["selection_payload"] = _portable_selection(payload["selection_payload"])
+                if source:
+                    with Path(source).open("rb") as file:
+                        data = file.read(MAX_SOURCE_PDF + 1)
+                    if len(data) > MAX_SOURCE_PDF:
+                        raise MediaClientError("The selected PDF is too large for local media transport.")
+                    payload["source_pdf_b64"] = base64.b64encode(data).decode("ascii")
+            result = client.run(
+                self.job_id, "lesson" if info else None, payload, context=self.context,
+                stopped=lambda: not self._running, pause=time.sleep,
+                progress=lambda stage, percent: self.status_updated.emit(self.job_id, stage, percent)
+                if self._running else None,
+            )
+            if not self._running or result is None:
+                return
+            if "mp4" in result:
+                self.video_ready.emit(self.job_id, client.save_playback(self.job_id, result["mp4"]))
+            elif "md" in result:
+                self.notes_ready.emit(self.job_id, client.save_playback(self.job_id, result["md"], extension="md"))
+            else:
+                raise MediaClientError("The media result is missing the requested output.")
+        except (MediaClientError, OSError) as error:
+            if self._running:
+                message = str(error) if isinstance(error, MediaClientError) else "Could not read or save local media."
+                self.video_failed.emit(self.job_id, message)
 
     def _run_direct_local(self, job_info: dict):
         """Executes the VideoGenerationPipeline directly in-process."""

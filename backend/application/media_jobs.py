@@ -34,7 +34,7 @@ class MediaJobs:
 
     def _owned(self, db, job_id):
         row = db.get(MediaJob, job_id)
-        if row is None or row.actor_id != self.actor:
+        if row is None or row.actor_id != self.actor or db.get(User, self.actor) is None:
             raise MediaJobError("not_found")
         return row
 
@@ -110,6 +110,8 @@ class MediaJobs:
 
     def by_request(self, request_id):
         with self.sessions() as db:
+            if db.get(User, self.actor) is None:
+                raise MediaJobError("not_found")
             row = db.scalar(select(MediaJob).where(
                 MediaJob.actor_id == self.actor, MediaJob.request_id == request_id,
             ))

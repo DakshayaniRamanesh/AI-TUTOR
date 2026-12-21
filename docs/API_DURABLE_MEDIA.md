@@ -35,3 +35,34 @@ python -m uvicorn backend.api.local_media:create_local_media_app --factory --hos
 Requires absolute `KESTREL_DATA_ROOT`, existing `KESTREL_API_ACTOR_ID`, an existing migrated SQLite file under the root, `backend/requirements-local-workspace.txt` dependencies, and Pillow for PNG/JPEG input. No CORS; bind loopback only. The status support is not remote authentication.
 
 Verification: `python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_media_jobs.py` (15 passed). Includes synthetic upgrade, separate-session contention, real subprocess crash with OS lock contention, restart/replay, deterministic executor results, and in-process ASGI ownership/artifact checks. It does not exercise live provider calls, codec playback, desktop integration, or Stage 4 visual acceptance.
+
+
+## Desktop client and adapter checkpoint
+
+Set `KESTREL_MEDIA_TRANSPORT=local-api` and optionally `KESTREL_MEDIA_API_PORT=8767` on the desktop, with the same explicitly configured local actor and data root. Disable the switch to keep the existing direct path for new requests. Saved jobs marked as owned do not go through the legacy route when the switch is off. The desktop connects only to IPv4 loopback and supplies an actor consistency header, not authentication.
+
+Lesson generation from text, lasso and selected PDF uses the existing floating player or Downloads listing for Markdown. The desktop reads an explicitly selected local PDF off the UI thread, sends bounded portable bytes (never that path), and strips asset references from lasso native-item data. Handwriting conversion uses the existing LaTeX and optional PDF signals; compilation uses the existing recompile/export controls, with the network on a Qt worker. Late response delivery is guarded by the board and the existing active request/revision checks; compilation ignores changed document text/context. Closing an owned worker stops listening, not the server job. Server cancellation and acknowledgment remain explicit API operations, not new UI controls.
+
+A local SQLite desktop journal persists actor/port-scoped aliases, request envelopes and original accepted job IDs. A saved pending video card reconnects from its alias when reopened in the same notebook. Repeating an identical unresolved LaTeX or compilation request can reconnect to its original job; a changed screenshot/revision or source is a different intent. There is no automatic restore screen for unanswered LaTeX/compile jobs. Their receipts are retained for explicit inspection by request ID. The journal contains submitted text/images/PDF bytes; keep the data root private and back up or dispose of it accordingly. No automatic evidence cleanup. Late or missing responses do not switch targets and no response-supplied URL is followed.
+
+`backend.application.media_adapters` translates portable requests into the existing `VideoJob` and `LatexJob` contracts and wraps explicit canonical pipeline callables. Returned files must be bounded, beneath the configured output root, and match the job name/expected extension. Compilation has a boundary for a deliberately injected, offline filesystem/network-restricted compiler; it does not run stock Tectonic against API input by default. Inject explicitly audited callables via `compose_media_app(..., executors={...})`. No renderer, AI provider, compiler, or Modal adapter is enabled by the inspection factory. Injected executors prove job/desktop transport behavior, not real provider/rendering compatibility. Rich lasso items referencing external assets, older unowned blank notebooks, and mismatched PDF/board subjects are not silently sent to legacy execution.
+
+
+
+## Verification and open acceptance work
+
+Executed on disposable test data with credential loading disabled. The offline runner blocks external sockets; the smoke allows just an ephemeral loopback listener. Repeat from the repository root:
+
+```powershell
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api app/tests/test_theme_and_latex_editor.py backend/tests/test_latex_parser.py
+python scripts/run_stage4_offline.py -q tests/integration/test_history_safety.py tests/integration/test_persistence_compatibility.py tests/integration/test_persistence_foundation.py tests/integration/test_persistence_paths.py tests/integration/test_desktop_guidance_dispatch.py tests/integration/test_desktop_service_workers.py tests/integration/test_tutor_response_context.py
+python scripts/run_stage4_offline.py -q tests/test_graph_contracts.py tests/test_graph_orphan_resilience.py
+python scripts/run_stage4_offline.py -q --confcutdir=tests/reasoning tests/reasoning tests/contracts
+python scripts/run_stage4_offline.py -q --confcutdir=backend/tests backend/tests/test_video_pipeline.py::TestSceneTemplateLibrary
+python scripts/smoke_owned_media.py
+```
+
+Observed in that order: **165 passed**, **37 passed**, **6 passed**, **70 passed and 2 existing xfailed**,
+**5 passed**, and successful real localhost smoke.
+
+The integration suites exercised clean and copied-older database upgrades, re-entry after lost responses, separate process interruption, verified PDF and bounded transport artifacts, and offscreen Qt (including compilation off the GUI thread). The PDF in the real localhost smoke was generated by a synthetic fixture, not by Tectonic. The MP4 transport fixture only tests container sanity and is not playable. Provider-dependent legacy video/LaTeX end-to-end suites and live renderer calls are intentionally not run. Stage 4 acceptance is not complete: audit/configure approved local executors, verify playable rendering and real compilation with synthetic inputs, manually check the three workflows and preserved legacy behavior in the desktop UI, and assess whether the legacy annotation service needs its own owned lineage/version workflow separately.

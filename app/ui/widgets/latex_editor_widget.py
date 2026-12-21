@@ -25,15 +25,19 @@ class LatexRecompileWorker(QThread):
     """Background worker that compiles LaTeX code to a PDF using Tectonic."""
     compilation_finished = pyqtSignal(bool, str) # success, output_path_or_error
 
-    def __init__(self, latex_code: str, target_pdf_path: str, parent=None):
+    def __init__(self, latex_code: str, target_pdf_path: str, parent=None, *, actor=None, context=None):
         super().__init__(parent)
         self.latex_code = latex_code
         self.target_pdf_path = target_pdf_path
+        self.actor, self.context = actor, context
 
     def run(self):
         try:
             from app.services.reasoning.latex_client import compile_custom_latex_pdf
-            success, msg_or_path = compile_custom_latex_pdf(self.latex_code, self.target_pdf_path)
+            success, msg_or_path = compile_custom_latex_pdf(
+                self.latex_code, self.target_pdf_path, media_actor=self.actor,
+                media_context=self.context, cancelled=self.isInterruptionRequested,
+            )
             self.compilation_finished.emit(success, msg_or_path)
         except Exception as e:
             self.compilation_finished.emit(False, str(e))
@@ -52,6 +56,8 @@ class LatexEditorWidget(QWidget):
         self.current_page = 1
         self.total_pages = 1
         self._recompile_worker = None
+        self._export_worker = None
+        self.media_context = lambda: (None, {})
 
         self.theme_mgr = ThemeManager.instance()
         self.theme_mgr.theme_changed.connect(self._apply_theme)
@@ -297,9 +303,34 @@ class LatexEditorWidget(QWidget):
         if self._recompile_worker and self._recompile_worker.isRunning():
             self._recompile_worker.wait(100)
 
-        self._recompile_worker = LatexRecompileWorker(code, target_path, parent=self)
-        self._recompile_worker.compilation_finished.connect(self._on_recompilation_finished)
-        self._recompile_worker.start()
+        from app.workers.media_client import enabled
+        if enabled():
+            import uuid
+            target_path = os.path.join(temp_dir, f"{safe_name}_{uuid.uuid4().hex}_preview.pdf")
+            actor, context = self.media_context()
+            worker = LatexRecompileWorker(code, target_path, parent=self, actor=actor, context=context)
+            self._recompile_worker = worker
+
+            def finished(success, result):
+                if self._recompile_worker is not worker:
+                    return
+                if self.media_context() == (actor, context) and self.get_latex_code().strip() == code:
+                    self._on_recompilation_finished(success, result)
+                else:
+                    self.btn_recompile.setEnabled(True)
+                    self.btn_recompile.setText("Recompile")
+
+            worker.compilation_finished.connect(finished)
+            worker.finished.connect(worker.deleteLater)
+            worker.finished.connect(lambda: self._clear_recompile(worker))
+        else:
+            worker = self._recompile_worker = LatexRecompileWorker(code, target_path, parent=self)
+            worker.compilation_finished.connect(self._on_recompilation_finished)
+        worker.start()
+
+    def _clear_recompile(self, worker):
+        if self._recompile_worker is worker:
+            self._recompile_worker = None
 
     def _on_recompilation_finished(self, success: bool, msg_or_path: str):
         self.btn_recompile.setEnabled(True)
@@ -391,7 +422,30 @@ class LatexEditorWidget(QWidget):
         if self.confirm_close():
             self.close_requested.emit()
 
+    def _compile_for_export(self, code, destination):
+        from app.workers.media_client import enabled
+        if not enabled():
+            from app.services.reasoning.latex_client import compile_custom_latex_pdf
+            return compile_custom_latex_pdf(code, destination)
+        # Preserve the existing bool/close contract without doing network work in the GUI thread.
+        from PyQt6.QtCore import QEventLoop
+        actor, context = self.media_context()
+        loop, result = QEventLoop(self), []
+        worker = LatexRecompileWorker(code, destination, parent=self, actor=actor, context=context)
+        self._export_worker = worker
+        worker.compilation_finished.connect(lambda *values: result.extend(values))
+        worker.finished.connect(loop.quit)
+        worker.start()
+        loop.exec()
+        worker.deleteLater()
+        self._export_worker = None
+        if self.media_context() != (actor, context) or self.get_latex_code().strip() != code:
+            return None
+        return tuple(result) if result else (False, "The export worker did not report a result.")
+
     def _export_pdf(self) -> bool:
+        if self._export_worker is not None:
+            return False
         code = self.editor.toPlainText().strip()
         if not code:
             QMessageBox.warning(self, "Empty LaTeX", "Cannot compile empty LaTeX source.")
@@ -421,8 +475,10 @@ class LatexEditorWidget(QWidget):
         QApplication.processEvents()
 
         try:
-            from app.services.reasoning.latex_client import compile_custom_latex_pdf
-            success, msg_or_path = compile_custom_latex_pdf(code, file_path)
+            result = self._compile_for_export(code, file_path)
+            if result is None:
+                return False
+            success, msg_or_path = result
             if success:
                 self.is_dirty = False
                 self.pdf_file_path = file_path
@@ -501,4 +557,3 @@ class LatexEditorWidget(QWidget):
                 width: 3px;
             }}
         """)
-

@@ -320,7 +320,8 @@ class FullScreenVideoDialog(QDialog):
 class VideoPlayerWidget(QWidget):
     download_clicked = pyqtSignal(str, str)  # title, file_path
 
-    def __init__(self, job_id: str = "", title: str = "AI Tutor Video", video_url_or_path: str = "", subject_id: Optional[str] = None, parent=None):
+    def __init__(self, job_id: str = "", title: str = "AI Tutor Video", video_url_or_path: str = "", subject_id: Optional[str] = None, parent=None,
+                 *, media_actor=None, media_context=None, media_valid=None):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.job_id = job_id
@@ -506,7 +507,7 @@ class VideoPlayerWidget(QWidget):
             self.stack.setCurrentIndex(1)
         else:
             self.stack.setCurrentIndex(0)
-            self._start_worker_polling()
+            self._start_worker_polling(media_actor, media_context, media_valid)
 
     # ── Auto Save Video Locally ─────────────────────────────────────────────
     def _save_video_locally(self, video_url_or_path: str) -> str:
@@ -556,12 +557,30 @@ class VideoPlayerWidget(QWidget):
             return video_url_or_path
 
     # ── Polling ─────────────────────────────────────────────────────────────
-    def _start_worker_polling(self):
-        self.worker = ManimVideoPollWorker(self.job_id, self.title, parent=None)
+    def _start_worker_polling(self, actor=None, context=None, valid=None):
+        self._media_valid = valid
+        self.worker = ManimVideoPollWorker(self.job_id, self.title, parent=None, actor=actor, context=context)
         self.worker.status_updated.connect(self._on_status_update)
         self.worker.video_ready.connect(self._on_video_ready)
         self.worker.video_failed.connect(self._on_video_failed)
+        self.worker.notes_ready.connect(self._on_notes_ready)
         self.worker.start()
+
+    def _media_current(self, job_id):
+        if not self.job_id.startswith("media_"):
+            return True
+        if job_id != self.job_id:
+            return False
+        try:
+            return self._media_valid is None or self._media_valid()
+        except RuntimeError:
+            return False
+
+    def _on_notes_ready(self, job_id, path):
+        if self._media_current(job_id):
+            DownloadsManager().add_download(self.title, path)
+            self.lbl_status.setText("Study notes saved in Downloads")
+            self.progress_bar.setValue(100)
 
     def hideEvent(self, event):
         super().hideEvent(event)
@@ -569,22 +588,30 @@ class VideoPlayerWidget(QWidget):
     def destroy(self, destroyWindow: bool = True, destroySubWindows: bool = True):
         if hasattr(self, 'worker') and self.worker:
             try:
+                if self.job_id.startswith("media_"):
+                    self.worker.stop()
                 self.worker.status_updated.disconnect(self._on_status_update)
                 self.worker.video_ready.disconnect(self._on_video_ready)
                 self.worker.video_failed.disconnect(self._on_video_failed)
+                self.worker.notes_ready.disconnect(self._on_notes_ready)
             except Exception:
                 pass
         super().destroy(destroyWindow, destroySubWindows)
 
     def _on_status_update(self, job_id, stage, progress):
+        if not self._media_current(job_id):
+            return
         self.lbl_status.setText(stage)
         self.progress_bar.setValue(progress)
 
     def _on_video_ready(self, job_id, video_url):
-        if not video_url:
+        if not video_url or not self._media_current(job_id):
             return
-        # Automatically save locally so the video file is permanently accessible
-        local_path = self._save_video_locally(video_url)
+        if self.job_id.startswith("media_"):
+            local_path = video_url  # Verified and saved by the network worker.
+            DownloadsManager().add_download(self.title, local_path)
+        else:
+            local_path = self._save_video_locally(video_url)
         self.video_path = local_path
         self._load_video_source(local_path)
         self.stack.setCurrentIndex(1)
@@ -592,6 +619,8 @@ class VideoPlayerWidget(QWidget):
         self.btn_download.setText("✓ Saved")
 
     def _on_video_failed(self, job_id, err_msg):
+        if not self._media_current(job_id):
+            return
         self.lbl_status.setText(f"Error: {err_msg}")
         self.progress_bar.setValue(0)
 
@@ -720,12 +749,22 @@ class VideoPlayerWidget(QWidget):
 
 
 class VideoFloatItem(QGraphicsProxyWidget, BaseGraphicsItemMixin):
-    def __init__(self, job_id: str = "", title: str = "AI Tutor Video", video_url_or_path: str = "", subject_id: Optional[str] = None, parent=None):
+    def __init__(self, job_id: str = "", title: str = "AI Tutor Video", video_url_or_path: str = "", subject_id: Optional[str] = None, parent=None,
+                 *, media_actor=None, media_context=None, media_valid=None):
         super().__init__(parent)
         self.setup_base_properties()
         self.setZValue(15)  # Float above canvas items
 
-        self.player_widget = VideoPlayerWidget(job_id, title, video_url_or_path, subject_id=subject_id)
+        def context_is_current():
+            scene = self.scene()
+            return scene is not None and (media_context is None
+                                          or getattr(scene, "notebook_id", None) == media_context[0])
+
+        self.player_widget = VideoPlayerWidget(
+            job_id, title, video_url_or_path, subject_id=subject_id,
+            media_actor=media_actor, media_context=media_context,
+            media_valid=media_valid or context_is_current,
+        )
         self.setWidget(self.player_widget)
 
     def contextMenuEvent(self, event):

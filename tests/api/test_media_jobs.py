@@ -276,3 +276,81 @@ def test_invalid_input_and_stateless_isolation(sessions, tmp_path):
                            headers={"Content-Type": "application/json"}).status_code == 413
         assert client.post(path, data={"request_id": "request"}).status_code == 415
         assert client.get("/api/v1/media/capabilities", headers={"Host": "remote.example"}).status_code == 400
+
+
+def test_canonical_adapters_translate_without_constructing_providers(tmp_path):
+    import base64
+    from backend.application.media_adapters import compilation_adapter, latex_adapter, lesson_adapter
+    from backend.video_generation.models import JobStatus
+
+    job_id = "b" * 32
+    stage = tmp_path / job_id / "claim" / "staging"
+    stage.mkdir(parents=True)
+    fixture = _pdf()
+
+    def fake_lesson(job):
+        assert job.job_id == job_id and job.output_type == "notes"
+        from pathlib import Path
+        assert Path(job.pdf_path).read_bytes() == fixture
+        assert job.board_selection.board_id == "board"
+        job.status = JobStatus.DONE
+        path = tmp_path / f"Notes_{job.job_id}.md"
+        path.write_text("Synthetic Markdown")
+        job.video_path = str(path)
+        return job
+
+    data = {"output_type": "notes", "source_pdf_b64": base64.b64encode(fixture).decode(),
+            "selection_payload": {"board_id": "board"}}
+    assert lesson_adapter(fake_lesson, tmp_path)("lesson", data, stage, lambda: False) == {
+        "md": b"Synthetic Markdown",
+    }
+
+    def fake_latex(job):
+        assert job.job_id == job_id and job.mode == "VIEWPORT_DOCUMENT"
+        job.final_tex_code = "Synthetic TeX"
+        job.status = JobStatus.DONE
+        return job
+
+    assert latex_adapter(fake_latex, tmp_path)(
+        "latex", {"image_b64": "mock", "mode": "VIEWPORT_DOCUMENT"}, stage, lambda: False,
+    ) == {"tex": b"Synthetic TeX"}
+
+    def fake_compile(source, output):
+        assert source.read_text() == "Synthetic TeX"
+        output.write_bytes(fixture)
+
+    assert compilation_adapter(fake_compile)("compilation", {"latex_code": "Synthetic TeX"}, stage,
+                                             lambda: False) == {"pdf": fixture}
+
+
+
+def test_lesson_artifact_formats_are_not_interchangeable(sessions, tmp_path):
+    from threading import Event
+    from backend.application.media_artifacts import MediaArtifacts
+    from backend.application.media_worker import Worker
+
+    def box(kind, data):
+        return (len(data) + 8).to_bytes(4, "big") + kind + data
+
+    # A structural transport fixture, intentionally not a playable video.
+    container = box(b"ftyp", b"isom") + box(b"moov", b"fixture") + box(b"mdat", b"bytes")
+    store, artifacts = MediaJobs(sessions, "a"), MediaArtifacts(tmp_path)
+    fixtures = {
+        "video": ("mp4", container),
+        "notes": ("md", b"# Synthetic notes"),
+        "corrupt": ("mp4", container[:-1]),
+        "wrong-type": ("md", b"not a video"),
+    }
+    for case, (kind, data) in fixtures.items():
+        output = "notes" if case == "notes" else "video"
+        job_id, _ = store.submit(case, "lesson", "local", {"output_type": output, "fixture": case})
+        configured = Worker(store, artifacts, "local", {"lesson": lambda *_: {kind: data}},
+                            tmp_path / "lock")
+        configured.serve(Event(), once=True)
+        job = store.get(job_id)
+        if case in {"video", "notes"}:
+            import json
+            artifact_id = next(iter(json.loads(job.result)))
+            assert artifacts.read(job, artifact_id)[0] == data
+        else:
+            assert job.state == "FAILED" and job.error_code == "artifact_invalid"

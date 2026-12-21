@@ -296,7 +296,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # Never destroy a running child QThread; cancellation is cooperative.
-        running = [worker for worker in self.findChildren(QThread) if worker.isRunning()]
+        from app.services.tutoring.video_gen_client import _ACTIVE_WORKERS
+        owned_video = [worker for worker in list(_ACTIVE_WORKERS)
+                       if worker.job_id.startswith("media_") and worker.isRunning()]
+        for worker in owned_video:
+            worker.stop()
+        running = owned_video + [worker for worker in self.findChildren(QThread) if worker.isRunning()]
         if running:
             self._clear_active_requests("window_close")
             for worker in running:
@@ -380,6 +385,10 @@ class MainWindow(QMainWindow):
 
         # LaTeX Editor & Live Preview Widget (added to tab when LaTeX is generated)
         self.latex_editor_widget = LatexEditorWidget(self.canvas_tabs)
+        self.latex_editor_widget.media_context = lambda: (
+            self.current_user_id,
+            {"subject_id": self.current_subject_id, "notebook_id": self._current_notebook_id},
+        )
         self.latex_editor_widget.hide()
         self.latex_editor_widget.close_requested.connect(self._close_latex_editor_tab)
         self.latex_editor_widget.pdf_compiled.connect(self._on_pdf_compiled)
@@ -1198,6 +1207,9 @@ class MainWindow(QMainWindow):
         """Invalidates all active background requests when switching notebooks/subjects."""
         if hasattr(self, "_active_requests") and self._active_requests:
             self._active_requests.clear()
+        latex_worker = getattr(self, "latex_worker", None)
+        if getattr(latex_worker, "owned_media", False):
+            latex_worker.stop()
         for worker in list(getattr(self, "_solver_workers", [])) + [getattr(self, "_active_ocr_worker", None)]:
             if hasattr(worker, "request"):
                 worker.requestInterruption()
@@ -2396,7 +2408,10 @@ class MainWindow(QMainWindow):
             )
         )
         center_pos = self.view.mapToScene(self.view.viewport().rect().center())
-        v_item = VideoFloatItem(job_id=job_id, title=f"Video: {selected_text[:18]}...", video_url_or_path="")
+        v_item = VideoFloatItem(
+            job_id=job_id, title=f"Video: {selected_text[:18]}...", video_url_or_path="",
+            media_actor=self.current_user_id, media_context=(self._current_notebook_id,),
+        )
         v_item.setPos(center_pos.x() + 300, center_pos.y())
         self.scene.addItem(v_item)
 
@@ -2431,15 +2446,27 @@ class MainWindow(QMainWindow):
         
         title = "Markdown: Study Notes" if out_type == "notes" else "Video Lesson"
         center_pos = self.view.mapToScene(self.view.viewport().rect().center())
-        v_item = VideoFloatItem(job_id=job_id, title=title, video_url_or_path="")
+        v_item = VideoFloatItem(
+            job_id=job_id, title=title, video_url_or_path="",
+            media_actor=self.current_user_id, media_context=(self._current_notebook_id,),
+        )
         v_item.setPos(center_pos.x() + 300, center_pos.y())
         self.scene.addItem(v_item)
         
         self.pdf_viewer_widget.video_generation_started()
+        self._active_pdf_video_job = job_id
+        self._active_pdf_video_notebook = self._current_notebook_id
+        self._active_pdf_video_source = pdf_path
         v_item.player_widget.worker.status_updated.connect(self._on_latex_video_progress)
 
 
     def _on_latex_video_progress(self, job_id, stage, progress):
+        if job_id.startswith("media_") and (
+            job_id != getattr(self, "_active_pdf_video_job", None)
+            or self._current_notebook_id != getattr(self, "_active_pdf_video_notebook", None)
+            or self.pdf_viewer_widget.latex_file_path != getattr(self, "_active_pdf_video_source", None)
+        ):
+            return
         self.pdf_viewer_widget.update_video_progress(stage, progress)
 
     def _find_non_overlapping_pos(self, initial_pos: QPointF, width: float = 580.0, height: float = 240.0) -> QPointF:
@@ -2837,8 +2864,9 @@ class MainWindow(QMainWindow):
         pixmap.save(buffer, "PNG")
         image_b64 = buffer.data().toBase64().data().decode()
 
+        from app.workers.media_client import enabled, owned_request_id
         request = LatexGenerationRequest(
-            request_id=f"latex_{uuid.uuid4().hex[:8]}",
+            request_id=owned_request_id() if enabled() else f"latex_{uuid.uuid4().hex[:8]}",
             subject_id=self.current_subject_id,
             notebook_id=self._current_notebook_id,
             canvas_revision=self.scene.revision,
@@ -2864,7 +2892,8 @@ class MainWindow(QMainWindow):
         self.latex_worker = LatexPollWorker(
             request=request,
             is_local_direct=None,
-            parent=self
+            parent=self,
+            media_actor=self.current_user_id,
         )
         self.latex_worker.status_updated.connect(self._on_latex_status_updated)
         self.latex_worker.latex_ready.connect(self._on_latex_ready)
@@ -2956,6 +2985,8 @@ class MainWindow(QMainWindow):
         request = getattr(self, "_active_requests", {}).get("latex")
         if not request or job_id != request.request_id:
             return
+        if job_id.startswith("media_") and self._is_request_stale("latex", request):
+            return
         if hasattr(self, 'speedometer_widget'):
             self.speedometer_widget.update_progress(stage, progress)
         self.ask_bar.input_field.setPlaceholderText(f"{stage} ({progress}%)")
@@ -2967,6 +2998,8 @@ class MainWindow(QMainWindow):
         self._complete_active_request("latex", job_id)
         if hasattr(self, 'progress_dialog') and self.progress_dialog.isVisible():
             self.progress_dialog.finish_success()
+        if job_id.startswith("media_") and not (pdf_url or pdf_b64):
+            return
         self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")
 
         notebook_title = self.current_board.title or "Untitled_Notebook"
@@ -2997,6 +3030,10 @@ class MainWindow(QMainWindow):
         self._show_or_update_tab(self.pdf_viewer_widget, f"PDF: {filename}")
 
     def _on_latex_failed(self, job_id, error_msg):
+        if job_id.startswith("media_"):
+            request = getattr(self, "_active_requests", {}).get("latex")
+            if not request or job_id != request.request_id or self._is_request_stale("latex", request):
+                return
         self._complete_active_request("latex", job_id)
         if hasattr(self, 'progress_dialog') and self.progress_dialog.isVisible():
             self.progress_dialog.finish_error(error_msg)

@@ -17,6 +17,8 @@ if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
 try:
+    if os.environ.get("KESTREL_MEDIA_TRANSPORT") == "local-api":
+        raise ImportError("Legacy media configuration is disabled for the owned transport.")
     from backend.config import BACKEND_URL, MODAL_LATEX_GENERATE_URL, MODAL_LATEX_STATUS_URL
 except Exception:
     BACKEND_URL = os.getenv("BACKEND_URL", "http://127.0.0.1:8000")
@@ -66,10 +68,27 @@ def request_latex_generation(request: LatexGenerationRequest) -> tuple[str, bool
     return job_id, True
 
 
-def compile_custom_latex_pdf(latex_code: str, target_path: str) -> tuple[bool, str]:
+def compile_custom_latex_pdf(latex_code: str, target_path: str, *, media_actor=None,
+                             media_context=None, cancelled=lambda: False) -> tuple[bool, str]:
     """
     Submits raw LaTeX code to compiler (via HTTP or in-process Tectonic binary), and saves result to target_path.
     """
+    from app.workers.media_client import MediaClient, MediaClientError, enabled, owned_request_id
+    if enabled():
+        import time
+        try:
+            client = MediaClient(media_actor)
+            payload = {"latex_code": latex_code, **(media_context or {})}
+            result = client.run(owned_request_id(), "compilation", payload, stopped=cancelled, pause=time.sleep)
+            if not result or cancelled():
+                return False, "Stopped waiting for the original compilation job."
+            if "pdf" not in result:
+                return False, "The compilation completed without a verified PDF."
+            client.write_output(target_path, result["pdf"])
+            return True, target_path
+        except (MediaClientError, OSError) as error:
+            return False, str(error) if isinstance(error, MediaClientError) else "Could not save the compiled PDF."
+
     # 1. Try local server endpoint
     try:
         resp = requests.post(
@@ -116,6 +135,9 @@ def compile_custom_latex_pdf(latex_code: str, target_path: str) -> tuple[bool, s
         return False, str(e)
 
 
+_OWNED_LATEX_WORKERS = set()
+
+
 class LatexPollWorker(QThread):
     """
     Background worker that runs or polls the LaTeX generation pipeline asynchronously.
@@ -129,9 +151,16 @@ class LatexPollWorker(QThread):
         self,
         request: LatexGenerationRequest,
         is_local_direct: bool | None = False,
-        parent=None
+        parent=None,
+        *, media_actor=None,
     ):
+        from app.workers.media_client import enabled
+        self.owned_media = enabled() or request.request_id.startswith("media_")
         super().__init__(parent)
+        self.media_actor = media_actor
+        if self.owned_media:
+            _OWNED_LATEX_WORKERS.add(self)
+            self.finished.connect(self._release_owned)
         self.request = request
         self.job_id = request.request_id
         self.is_local_direct = is_local_direct
@@ -140,7 +169,14 @@ class LatexPollWorker(QThread):
     def stop(self):
         self._running = False
 
+    def _release_owned(self):
+        _OWNED_LATEX_WORKERS.discard(self)
+        self.deleteLater()
+
     def run(self):
+        if self.owned_media:
+            self._run_owned()
+            return
         # Submission belongs in the worker as well; probing HTTP backends must
         # never freeze the PyQt event loop.
         if self.is_local_direct is None:
@@ -197,6 +233,30 @@ class LatexPollWorker(QThread):
         # Fallback to direct local if polling timed out
         if self._running:
             self._run_direct_local()
+
+    def _run_owned(self):
+        import time
+        from app.workers.media_client import MediaClient, MediaClientError, enabled
+
+        try:
+            if not enabled():
+                raise MediaClientError("Re-enable the local media transport to recover this request.")
+            result = MediaClient(self.media_actor).run(
+                self.job_id, "latex", self.request.model_dump(mode="json"),
+                stopped=lambda: not self._running, pause=time.sleep,
+                progress=lambda stage, percent: self.status_updated.emit(self.job_id, f"LaTeX: {stage}", percent)
+                if self._running else None,
+            )
+            if not self._running or result is None:
+                return
+            if "tex" not in result:
+                raise MediaClientError("The media result has no verified LaTeX source.")
+            self.latex_ready.emit(self.job_id, result["tex"].decode("utf-8"))
+            self.pdf_ready.emit(self.job_id, "", base64.b64encode(result["pdf"]).decode("ascii") if "pdf" in result else "")
+        except (MediaClientError, UnicodeError) as error:
+            if self._running:
+                self.pdf_failed.emit(self.job_id, str(error) if isinstance(error, MediaClientError)
+                                     else "The verified LaTeX output is not readable.")
 
     def _run_direct_local(self):
         """Executes the pipeline directly in-process when the backend server is not running."""
