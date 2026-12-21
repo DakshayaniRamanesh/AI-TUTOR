@@ -38,6 +38,10 @@ class LearnerObservationDTO(BaseModel):
     first_seen: Optional[datetime] = None
     last_seen: Optional[datetime] = None
 
+def reasoning_steps_for_attempt(session, attempt_id):
+    return session.query(ReasoningStep).filter(ReasoningStep.attempt_id == attempt_id)
+
+
 class MemoryRepository:
     def __init__(self, session_factory=None):
         self.Session = session_factory or SessionLocal
@@ -237,7 +241,7 @@ class MemoryRepository:
 
     def get_recent_steps(self, attempt_id: str, limit: int = 5, before_sequence=None) -> List[ReasoningStepDTO]:
         with self.Session() as db:
-            query = db.query(ReasoningStep).filter(ReasoningStep.attempt_id == attempt_id)
+            query = reasoning_steps_for_attempt(db, attempt_id)
             if before_sequence is not None:
                 query = query.filter(ReasoningStep.sequence_number < before_sequence)
             steps = query.order_by(ReasoningStep.sequence_number.desc()).limit(limit).all()

@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
         repo = MemoryRepository(session_factory)
         session_id = repo.start_learning_session("smoke-board", "smoke-actor", "smoke-subject")
         attempt_id = repo.start_problem_attempt(session_id)
+        step_id = repo.append_reasoning_step(attempt_id, recognized_text="2x=4")
+        repo.update_step_validation(step_id, "UNKNOWN", "Synthetic first step")
         app = create_local_workspace_app()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
@@ -106,7 +108,12 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                 assert {node.subject_id for node in client.global_graph().nodes} == {"smoke-subject", subject["id"]}
                 client.save_layout("smoke-subject", "smoke-concept", 80, 90)
                 assert client.subject_graph("smoke-subject").layout["smoke-concept"].x == 80
-                print("Real loopback subjects, resources, lexical search, and graph reads/layout passed.")
+                history_path = f"notebooks/smoke-board/learning-sessions/{session_id}/attempts/{attempt_id}/steps"
+                history = client._request("GET", history_path)
+                assert history["items"][0]["id"] == step_id and history["items"][0]["validation_verdict"] == "UNKNOWN"
+                events = client._request("GET", history_path + f"/{step_id}/validations")
+                assert events["items"][0]["verdict"] == "UNKNOWN"
+                print("Real loopback subjects, resources, lexical search, graph, and learning history passed.")
             finally:
                 server.should_exit = True
                 thread.join(8)

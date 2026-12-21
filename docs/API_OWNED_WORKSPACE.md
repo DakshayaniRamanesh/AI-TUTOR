@@ -173,3 +173,51 @@ python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_ow
 python scripts/run_stage4_offline.py -q tests/test_graph_contracts.py tests/test_graph_orphan_resilience.py
 python scripts/smoke_owned_workspace.py
 ```
+
+
+## Owned learning history checkpoint
+
+All endpoints are GET. Start at `/api/v1/notebooks/{id}/learning-sessions`
+to list the configured actor's sessions. Append `/{session_id}/attempts` to
+list attempts and `/{attempt_id}/steps` to read reasoning records. The
+attempt also exposes `/tutor-receipts`; append `/{step_id}/anchors` or
+`/{step_id}/validations` to the steps route for paged child records. Page
+size is 1–100. Steps order by sequence and ID; copy both cursor fields into
+`after_sequence` and `after_id`. The other lists use `after` with their
+returned ID cursor.
+
+Subject-owned notebooks require the persisted subject owner. Blank notebooks
+have no independent owner field, so only an actor's persisted, consistently
+scoped learning sessions make that notebook visible to history. Each nested
+route rechecks notebook/session/attempt/step identity. Foreign, inconsistent
+and missing scopes share the 404 response. Completed and abandoned attempts
+can be read but are not reopened or changed.
+
+The API keeps stored math verdicts, revision and replacement links, anchors
+and validation event identities. Links to steps in other attempts and anchors
+from other notebooks are not exposed. Durable tutor receipt records carry
+the stored request ID and a step link only if the canonical deterministic step
+ID actually exists. Verified citation IDs/page numbers are retained; removed
+and foreign references and raw provider/internal diagnostics aren't returned.
+Legacy direct steps without API receipts gain no fabricated request identity.
+
+No new desktop history screen was added. The existing Version History panel
+is a Git/board timeline, not a learning-history consumer. The tutor's actual
+history consumption already stays in the canonical backend for both transports.
+
+```text
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_history.py
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api
+python scripts/run_stage4_offline.py -q --confcutdir=tests/reasoning tests/reasoning tests/contracts
+python scripts/run_stage4_offline.py -q tests/integration/test_persistence_foundation.py tests/integration/test_persistence_compatibility.py tests/integration/test_material_graph_lifecycle.py tests/integration/test_retrieval_boundaries.py tests/integration/test_history_safety.py tests/integration/test_desktop_service_workers.py tests/integration/test_desktop_guidance_dispatch.py
+python scripts/smoke_owned_workspace.py
+```
+
+Final observed results: 132 API tests, 33 integration/offscreen tests, and 70 reasoning/contract tests passed. Two existing mathematical expected failures remain. Six graph-contract/orphan checks passed separately. The real localhost smoke passed for subjects, resources, lexical search, graph reads/layout, and learning history.
+
+Tests use disposable Windows Python 3.12 SQLite fixtures, in-process ASGI,
+offscreen Qt, and explicitly scoped real loopback. The offline harness
+clears inherited credentials and blocks providers. No interactive comparison,
+live extraction, real data migration, cloud service, or deployment occurred.
+Stage 4 is still open: durable media and final acceptance remain, along with
+destructive/offline scope boundaries documented above.

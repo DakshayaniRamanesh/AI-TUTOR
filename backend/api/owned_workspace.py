@@ -65,3 +65,6 @@ def register_workspace_routes(app, service, require_json):
     def save_layout(subject_id: WorkspaceId, node_id: WorkspaceId, payload: LayoutMutation):
         result = call(graph.layout, subject_id, node_id, payload)
         return Response(status_code=204) if result is None else result
+
+    from .owned_history import register_history_routes
+    register_history_routes(app, service, call)
