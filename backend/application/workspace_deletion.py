@@ -65,14 +65,14 @@ def has_uncertain_tutor(db, actor, subject_id):
                ApiRequestReceipt.status.in_(('PENDING', 'QUEUED', 'RUNNING')) | ambiguous_failure).limit(1)) is not None
 
 
-def remove_indexed_pdf_derivatives(db, actor, material):
-    """Clean owned lexical/structural rows atomically; never touch legacy vectors."""
+def remove_indexed_pdf_derivatives(db, actor, material, *, legacy=False):
+    """Clean lexical/graph rows after the caller established material ownership."""
     from .owned_workspace import WorkspaceError
 
     index_receipt = db.scalar(select(WorkspaceRequest.request_id).where(
         WorkspaceRequest.actor_id == actor, WorkspaceRequest.target_id == material.id,
         WorkspaceRequest.operation == 'RESOURCE_INDEX').limit(1))
-    if index_receipt is None or material.ingestion_status != 'PARTIAL':
+    if not legacy and (index_receipt is None or material.ingestion_status != 'PARTIAL'):
         raise WorkspaceError(409, 'RESOURCE_HAS_DERIVATIVES', 'This resource has legacy derivatives requiring separate verification.')
 
     chunks = select(SubjectChunk.id).where(SubjectChunk.material_id == material.id)
@@ -86,6 +86,26 @@ def remove_indexed_pdf_derivatives(db, actor, material):
 
     nodes = {row.node_id for row in evidence if row.node_id is not None}
     edges = {row.edge_id for row in evidence if row.edge_id is not None}
+    resource_id = None
+    if legacy:
+        from backend.application.knowledge.graph_reconciliation_service import generate_canonical_key
+
+        sid = material.subject_id
+        canonical = generate_canonical_key(sid, 'RESOURCE', material.filename)
+        peers = db.scalars(select(Material.filename).where(Material.subject_id == sid, Material.id != material.id))
+        matching = db.scalars(select(ConceptNode).where(ConceptNode.subject_id == sid,
+            ConceptNode.node_type == 'RESOURCE', ConceptNode.canonical_key == canonical)).all()
+        if len(matching) == 1 and not any(generate_canonical_key(sid, 'RESOURCE', name) == canonical for name in peers):
+            if matching[0].extraction_method == 'OFFLINE_STRUCTURAL':
+                resource_id = matching[0].id
+                nodes.add(resource_id)
+                edges.update(db.scalars(select(ConceptEdge.id).where(
+                    ConceptEdge.subject_id == sid, ConceptEdge.relation_type == 'PART_OF',
+                    ConceptEdge.extraction_method == 'OFFLINE_STRUCTURAL',
+                    or_(ConceptEdge.source_node_id == resource_id, ConceptEdge.target_node_id == resource_id))))
+        for keys, model in ((nodes, ConceptNode), (edges, ConceptEdge)):
+            if any((item := db.get(model, key)) is None or item.subject_id != sid for key in keys):
+                raise WorkspaceError(409, 'RESOURCE_EVIDENCE_CONFLICT', 'Graph ownership could not be verified.')
     for row in evidence:
         db.delete(row)
     db.flush()
@@ -97,7 +117,9 @@ def remove_indexed_pdf_derivatives(db, actor, material):
                 continue
             count = db.scalar(select(func.count(GraphEvidence.id)).where(fk == key))
             row.evidence_count = count
-            if count or not key.startswith('pdf_') or row.extraction_method != 'OFFLINE_STRUCTURAL':
+            if count:
+                continue
+            if not legacy and (not key.startswith('pdf_') or row.extraction_method != 'OFFLINE_STRUCTURAL'):
                 continue
             if model is ConceptNode:
                 if row.node_type == 'SUBJECT' or db.scalar(select(ConceptEdge.id).where(or_(

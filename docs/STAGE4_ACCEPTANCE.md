@@ -1,16 +1,18 @@
 # Kestrel Stage 4 acceptance
 
-**Exit decision: the managed local workflows passed; full Stage 4 remains
-open for legacy indexed resources whose artifacts or vector provenance cannot
-be verified.** New offline lesson, handwriting recognition and Markdown
-generation were explicitly excluded. Existing provider paths were not
-replaced or exercised. Injected generation verifies transport only.
+**Exit decision: Stage 4 passed for the verified local scope.** Legacy
+indexed-resource deletion and interrupted retry are now verified with
+historical-layout synthetic fixtures. Rows with unverified file or index
+ownership are intentionally blocked, not reported as cleaned up. New offline
+lesson, handwriting recognition, and Markdown generation remain excluded.
+Existing provider paths were not replaced or exercised. Injected generation
+verifies transport only.
 
 | Required area | Current result |
 | --- | --- |
 | Owned PDF indexing | Real parser and FTS verified with stable material/chunk/page citations, repeat, and interrupted writes; native Index verified. Image/scanned OCR remains explicitly excluded. |
 | Missing graph structure | Explicit, evidence-backed PDF structure and containment persisted; graph reads stay read-only. Native graph drag saved pinned coordinates and reopened. No fabricated semantic/prerequisite links. |
-| Populated subject and indexed-resource deletion | Native populated-subject quarantine and managed indexed-PDF deletion passed. Restore is tied to the exact deletion receipt. Unmanaged indexed resources with unverified vector or path provenance remain protected. |
+| Populated subject and indexed-resource deletion | Native populated-subject quarantine, managed indexed-PDF deletion, and verified local legacy deletion/retry passed. Restore is tied to the exact deletion receipt. Unverified vector or path ownership remains protected. |
 | Uncertain tutor recovery | Native Check Step and Auto Check passed in direct and opt-in transport using fixed recognition. Native continuation preserves the original receipt and history. Old PENDING without execution evidence stays quarantined under the documented conservative policy. |
 | LaTeX/compile restoration | Native process restart recovered a real compiled PDF without a replacement submission. Native cancel reached CANCELLED; subsequent reopen preserved that draft, and newer edits cleared the old preview. |
 
@@ -44,12 +46,30 @@ Historic baseline comparison below additionally covers Home, Subjects and
 the populated Standalone list. No claim of pixel equality, independent
 Windows scaling measurement, or provider-dependent media generation.
 
-Actionable legacy handoff: map a copied, synthetic representative of the
-legacy material's file ownership and index lineage, implement an explicit
-recoverable policy for those proven stores, and exercise its interruption
-and retry path. Never follow legacy paths blindly or initialize providers
-to infer cleanup. The legacy tutor proof requirement is separate and cannot
-be inferred from elapsed time or an absent partial result.
+## Verified legacy indexed-resource cleanup
+
+The fixture uses the historical desktop path `materials/<subject>_<filename>`,
+migrated SQLite/FTS, and an actual embedded Qdrant collection. The guarded
+Windows UI deleted one synthetic indexed PDF while a separate process held
+that exact file open. The app reported pending cleanup; the original SQL
+receipt and desktop retry identity survived. After releasing the handle,
+**Options → Retry pending resource deletion** completed the original request.
+The list then showed no resources; inspection confirmed the file, chunk,
+FTS entry and vector point were gone and the original receipt was complete.
+Only synthetic data was used. Reproducing this UI uses
+`scripts/run_stage4_desktop_acceptance.py --owned-loopback --legacy-resource-fixture`.
+
+The offline legacy suite also verifies a connected shared graph node survives,
+only the matching vector point is deleted, restart can reuse the same request,
+and foreign vectors, stale FTS triggers, changed/replaced files, unknown stores,
+and subsequent point reassignment fail closed. The final Windows rerun passed
+206 API/editor/parser tests, 92 integration tests, 70 reasoning/contract
+tests (2 existing expected failures), and 6 isolated graph tests. A
+separate focused legacy/indexing/resource run passed 33 tests. Opt in only when the original
+embedded index and legacy artifact root can be established and other writers
+are stopped. The [contract notes](STAGE4_CONTRACT_CHANGES.md) detail the proof
+boundary and retry semantics. A separate legacy tutor record without execution
+evidence still cannot be inferred complete or safe to re-run.
 
 ## Native media restart and cancellation checkpoint
 

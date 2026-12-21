@@ -12,7 +12,7 @@ from shared.contracts.owned_workspace import ResourcePage, ResourceSummary
 
 from .material_artifacts import MAX_UPLOAD, MIME_EXTENSIONS, artifact_root, managed_path, read_bounded
 from .owned_workspace import WorkspaceError
-from .workspace_deletion import has_active_media, remove_indexed_pdf_derivatives, tutor_delete_guard
+from .workspace_deletion import has_active_media, has_uncertain_tutor, remove_indexed_pdf_derivatives, tutor_delete_guard
 
 
 class OwnedResources:
@@ -142,12 +142,19 @@ class OwnedResources:
             return self._delete(subject_id, material_id, payload)
 
     def _delete(self, subject_id, material_id, payload):
+        from . import legacy_resource_cleanup as legacy
+
         digest = None
+        deferred_legacy = False
         with self.workspace.Session() as db:
             self.workspace._begin_write(db)
             self.workspace._authorize_actor(db)
             value = {'subject_id':subject_id, 'material_id':material_id}
             prior = self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value)
+            if prior and prior.target_id.startswith(legacy.PREFIX):
+                legacy.finish(db, self.workspace, subject_id, material_id, prior)
+                db.commit()
+                return
             if prior:
                 # Receipt retains the exact extension for retrying file cleanup.
                 recorded, _, digest = prior.target_id.partition('#')
@@ -163,13 +170,31 @@ class OwnedResources:
                 indexed = (row.ingestion_status != 'STORED' or row.chunk_count
                            or db.scalar(select(SubjectChunk.id).where(SubjectChunk.material_id == material_id).limit(1))
                            or db.scalar(select(GraphEvidence.id).where(GraphEvidence.material_id == material_id).limit(1)))
-                if indexed:
-                    remove_indexed_pdf_derivatives(db, self.workspace.actor, row)
-                path = self._path(row)
-                digest = row.content_hash
-                self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value, path.name + '#' + (digest or ''))
+                legacy_candidate = (indexed and self.workspace.root is not None
+                    and os.environ.get("KESTREL_LEGACY_LOCAL_CLEANUP") == "exclusive"
+                    and Path(row.file_path).parent == Path(self.workspace.root).resolve() / "materials")
+                if legacy_candidate:
+                    if (has_uncertain_tutor(db, self.workspace.actor, subject_id)
+                            or has_active_media(db, self.workspace.actor, subject_id=subject_id)):
+                        raise WorkspaceError(409, 'DELETION_BLOCKED_BY_WORK', 'Resolve active or uncertain work first.')
+                    plan = legacy.prepare(db, self.workspace, row)
+                    remove_indexed_pdf_derivatives(db, self.workspace.actor, row, legacy=True)
+                    self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value, plan)
+                    deferred_legacy = True
+                else:
+                    if indexed:
+                        remove_indexed_pdf_derivatives(db, self.workspace.actor, row)
+                    path = self._path(row)
+                    digest = row.content_hash
+                    self.workspace._receipt(db, payload.request_id, 'RESOURCE_DELETE', value, path.name + '#' + (digest or ''))
                 db.delete(row)
+                if deferred_legacy:
+                    db.flush()
+                    legacy.verify_fts_removed(db, plan)
                 db.commit()
+        if deferred_legacy:
+            # Same durable receipt path is exercised on first attempt and replay.
+            return self._delete(subject_id, material_id, payload)
         try:
             if digest and path.is_file():
                 with path.open('rb') as stream:

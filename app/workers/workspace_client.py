@@ -57,7 +57,8 @@ class WorkspaceClient:
                             422:'The workspace did not accept this request.'}
                 code = result.get('code') if isinstance(result, dict) else None
                 specific = {
-                    'RESOURCE_CLEANUP_PENDING':'Metadata is deleted. Retry the same deletion to finish removing its file.',
+                    'RESOURCE_CLEANUP_PENDING':'Metadata is deleted. Retry the same deletion to finish cleanup.',
+                    'LEGACY_OWNERSHIP_UNVERIFIED':'Legacy storage ownership could not be verified. Nothing was deleted.',
                     'RESOURCE_HAS_DERIVATIVES':'Indexed resources need the existing cleanup workflow.',
                     'DELETION_BLOCKED_BY_WORK':'Resolve active or uncertain work before deleting.',
                     'RESOURCE_EVIDENCE_CONFLICT':'The resource could not be safely deleted because its evidence is inconsistent.',
@@ -137,10 +138,13 @@ class WorkspaceClient:
             after = page.next_after
         raise WorkspaceClientError('The resource list could not be paginated safely.')
 
-    def _resource_mutation(self, intent, operation):
+    def _resource_journal(self):
         _, root = self._config()
         identity = hashlib.sha256(self.actor.encode()).hexdigest()
-        journal = root / f'workspace-resources-{identity}.json'
+        return root / f'workspace-resources-{identity}.json'
+
+    def _resource_mutation(self, intent, operation, *, resume_id=None):
+        journal = self._resource_journal()
         try:
             with exclusive_file_lock(journal.with_suffix('.lock')):
                 if journal.exists():
@@ -148,11 +152,15 @@ class WorkspaceClient:
                     if not isinstance(pending, dict) or pending.get('intent') != intent:
                         raise WorkspaceClientError('A resource change is pending. Retry the original file or deletion first.')
                 else:
+                    if resume_id is not None:
+                        raise WorkspaceClientError('The original pending deletion was already cleared.')
                     pending = {'intent':intent, 'request_id':uuid.uuid4().hex}
                     with journal.open('x', encoding='utf-8') as file:
                         json.dump(pending,file)
                         file.flush()
                         os.fsync(file.fileno())
+                if resume_id is not None and pending.get('request_id') != resume_id:
+                    raise WorkspaceClientError('The pending request changed. Nothing was submitted.')
                 try:
                     result = operation(pending['request_id'])
                 except WorkspaceClientError as error:
@@ -193,6 +201,21 @@ class WorkspaceClient:
     def delete_resource(self, subject_id, material_id):
         return self._resource_mutation(['DELETE',subject_id,material_id], lambda key: self._request(
             'DELETE',self._resources_route(subject_id,material_id),{'request_id':key}))
+
+    def resume_resource_deletion(self, subject_id):
+        journal = self._resource_journal()
+        try:
+            pending = json.loads(journal.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            raise WorkspaceClientError('There is no pending resource deletion.')
+        except (OSError, ValueError) as error:
+            raise WorkspaceClientError('Could not safely read the pending resource deletion.') from error
+        intent = pending.get('intent') if isinstance(pending, dict) else None
+        if (not isinstance(intent, list) or len(intent) != 3 or intent[:2] != ['DELETE', subject_id]
+                or not isinstance(intent[2], str) or not isinstance(pending.get('request_id'), str)):
+            raise WorkspaceClientError('No pending resource deletion belongs to this subject.')
+        return self._resource_mutation(intent, lambda key: self._request(
+            'DELETE',self._resources_route(subject_id,intent[2]),{'request_id':key}), resume_id=pending['request_id'])
 
     def delete_subject(self, subject_id):
         return self._resource_mutation(['SUBJECT_DELETE',subject_id], lambda key: self._request(

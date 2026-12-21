@@ -139,7 +139,51 @@ def _install_fixed_recognition():
     vision_recognizer.VisionRecognizer = FixedRecognizer
 
 
-def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False, media_port=None):
+def _seed_legacy_resource(root, actor):
+    """Build the historical file layout and embedded Qdrant using synthetic content."""
+    import hashlib
+    from contextlib import closing
+    from uuid import uuid4
+
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import Distance, PointStruct, VectorParams
+    from backend.application.legacy_resource_cleanup import COLLECTION
+    from backend.infrastructure.persistence.database import Material, Subject, SubjectChunk, get_session_factory
+    from backend.workspace.pdf_hierarchical_parser import PdfHierarchicalParser
+
+    folder = root / "materials"
+    folder.mkdir()
+    sid, mid, name = "legacy-native-fixture", uuid4().hex, "Legacy lecture.pdf"
+    path = folder / f"{sid}_{name}"
+    shutil.copyfile(root / "Plant Energy Synthetic.pdf", path)
+    data = path.read_bytes()
+    chunks = PdfHierarchicalParser().parse(str(path), sid)
+    assert chunks
+    with get_session_factory().begin() as db:
+        db.add(Subject(id=sid, user_id=actor, name="Legacy cleanup acceptance"))
+        db.flush()
+        db.add(Material(id=mid, subject_id=sid, filename=name, file_path=str(path),
+                        ingestion_status="READY", chunk_count=len(chunks),
+                        content_hash=hashlib.sha256(data).hexdigest(), file_size=len(data)))
+        db.flush()
+        points = []
+        for i, chunk in enumerate(chunks):
+            body, page = chunk["text"], chunk["page_number"]
+            cid = hashlib.md5(f"{sid}_{mid}_{page}_{i}_{body}".encode()).hexdigest()
+            digest = hashlib.md5(body.encode()).hexdigest()
+            db.add(SubjectChunk(id=cid, subject_id=sid, material_id=mid, chunk_index=i, page_number=page,
+                                document_title=name, text=body, content_hash=digest))
+            points.append(PointStruct(id=str(uuid4()), vector=[1.] + [0.] * 3071, payload={
+                "subject_id": sid, "material_id": mid, "chunk_id": cid, "content_hash": digest}))
+    with closing(QdrantClient(path=str(root / "qdrant"))) as client:
+        client.create_collection(COLLECTION, vectors_config=VectorParams(size=3072, distance=Distance.COSINE))
+        client.upsert(COLLECTION, points)
+    os.environ["KESTREL_LEGACY_LOCAL_CLEANUP"] = "exclusive"
+    print(f"legacy acceptance artifact={path}", flush=True)
+
+
+def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False, media_port=None,
+           legacy_resource_fixture=False):
     import faulthandler
     faulthandler.enable()
     repo = Path(__file__).resolve().parents[1]
@@ -248,6 +292,8 @@ def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False, me
                     page.insert_text((48, 75), "Light Reactions", fontsize=15)
                     page.insert_text((48, 103), "Chlorophyll transfers absorbed light energy into chemical reactions.", fontsize=10)
                     document.save(root / "Plant Energy Synthetic.pdf")
+                if legacy_resource_fixture:
+                    _seed_legacy_resource(root, user.id)
                 for name, factory in (("TUTOR", create_local_tutor_app),
                                       ("WORKSPACE", create_local_workspace_app)):
                     listener = socket.socket()
@@ -318,7 +364,11 @@ if __name__ == "__main__":
                         help="Use fixed recognition for the native manual/automatic tutor dispatch only.")
     parser.add_argument("--native-media-fixture", nargs=3, metavar=("ROOT", "MARKER", "PORT"),
                         help="Reopen a marked disposable owned fixture with its separate localhost compiler.")
+    parser.add_argument("--legacy-resource-fixture", action="store_true",
+                        help="Verifiable synthetic legacy PDF and embedded vectors for the native deletion flow.")
     args = parser.parse_args()
+    if args.legacy_resource_fixture and (not args.owned_loopback or args.native_media_fixture):
+        parser.error("Legacy fixture requires a fresh --owned-loopback launch.")
     media_root, media_port = None, None
     if args.native_media_fixture:
         supplied, marker, supplied_port = args.native_media_fixture
@@ -351,4 +401,5 @@ if __name__ == "__main__":
     else:
         launch("owned-loopback" if args.owned_loopback else
                "notebook-smoke" if args.notebook_smoke else "direct", media_root,
-               fixed_recognition=args.fixed_recognition, media_port=media_port)
+               fixed_recognition=args.fixed_recognition, media_port=media_port,
+               legacy_resource_fixture=args.legacy_resource_fixture)

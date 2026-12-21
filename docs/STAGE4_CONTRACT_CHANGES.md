@@ -134,3 +134,42 @@ Verified behavior is represented by `tests/api/test_latex_restart.py`, with
 the original independent source `2a1dfa27762ac9d6e5bceff6ea8744d68d418861`.
 Native compiler/cancel evidence uses the guarded synthetic launch scripts.
 No new provider, renderer, OCR or generation contract was enabled.
+
+## Verified local legacy indexed-resource cleanup
+
+The existing owned DELETE endpoint and request body are unchanged. A supported
+legacy artifact uses the exact original desktop filename
+`materials/<subject-id>_<filename>` under the configured root, is not shared
+by another material row, and matches the stored size and SHA-256. The original
+embedded Qdrant collection must resolve to the same root. Each selected point
+must match the exact subject, material, chunk and chunk digest. READY items
+must have full chunk coverage. Remote, alternate, relocated, ambiguous and
+unverified stores are never inferred, contacted or silently cleaned.
+
+**Operational opt-in:** leave `KESTREL_LEGACY_LOCAL_CLEANUP` unset by default.
+A local operator may set it to `exclusive` only for the original, verified
+single-collection embedded store and matching artifact directory after taking
+a backup and stopping all other applications or workers that write either
+location. The historical schema does not record every past index target; this
+setting explicitly attests that the current local store is the original one
+and no other target needs cleanup. Checking placement and entries adds proof;
+it cannot prove that an old remote index never existed. The new path cannot
+be enabled by a request body. No server or hot backup configuration was changed.
+
+No remote vector store or semantic provider API is involved. SQLite lexical and
+material-linked graph evidence is removed in the same transaction that records
+the pending plan. Shared evidence and graph nodes survive; generated legacy
+resource nodes without remaining links are removed. Verified local vector IDs
+then disappear, and only the original unchanged artifact is unlinked. A
+lost reply or interruption after the SQL commit retriggers only that original
+plan. Unknown ownership before any deletion produces
+`409 LEGACY_OWNERSHIP_UNVERIFIED`. Interrupted cleanup returns
+`409 RESOURCE_CLEANUP_PENDING`; retry the same request ID or use the new
+desktop Options menu after resolving the issue. A different file generation,
+reshuffled points, or mismatched index files are not removed during retry.
+Completed requests do not touch storage again. There is no new application
+migration, sync, or remote deletion capability. The legacy direct path is unchanged.
+
+Executable fixtures: `tests/api/test_owned_legacy_cleanup.py` and
+`scripts/run_stage4_desktop_acceptance.py --owned-loopback --legacy-resource-fixture`.
+Previous source checkpoint: `0cbb5adf6c459650f5af6c4d033cf0fd31c638d4`.

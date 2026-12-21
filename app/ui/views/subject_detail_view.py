@@ -245,6 +245,11 @@ class SubjectDetailView(QWidget):
         self.action_delete = QAction("Delete subject", self)
         self.action_delete.triggered.connect(self._on_delete_subject)
         self.options_menu.addAction(self.action_delete)
+        self.action_resume_deletion = QAction("Retry pending resource deletion", self)
+        self.action_resume_deletion.triggered.connect(self._resume_resource_deletion)
+        self.options_menu.addAction(self.action_resume_deletion)
+        self.options_menu.aboutToShow.connect(
+            lambda: self.action_resume_deletion.setVisible(self.workspace is not None))
         self.btn_options.setMenu(self.options_menu)
         header.addWidget(self.btn_options)
         
@@ -753,6 +758,17 @@ class SubjectDetailView(QWidget):
                 subprocess.Popen(["xdg-open", path])
         except Exception as e:
             QMessageBox.warning(self, "Open Failed", f"Could not open file:\n{e}")
+
+    def _resume_resource_deletion(self):
+        if self.workspace is None or not self.current_subject_id:
+            return
+        subject_id = self.current_subject_id
+        answer = QMessageBox.question(self, "Retry resource cleanup",
+            "Retry the original deletion for this subject? No new resource will be selected.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_workspace_job(lambda: self.workspace.resume_resource_deletion(subject_id),
+                                      self._workspace_changed)
 
     def _on_delete_subject(self):
         if not self.current_subject_id: return
