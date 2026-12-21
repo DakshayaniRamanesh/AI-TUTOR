@@ -26,7 +26,7 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 | Handwriting to LaTeX | Send canvas selection to existing TeX editor and optional PDF | Real offline recognition and interactive editor state | Verified with injected executor/mock only | The current OCR agent uses Groq or Gemini. Existing recognition is unchanged and unverified; a new offline recognizer is excluded. |
 | LaTeX compilation | Preview/export PDF via owned job | Real compiler, verified content and failure, editor consumes output | Verified with real local execution of a fixed fixture | Does not approve arbitrary TeX compilation as a public or automatic executor. |
 | Media interruption and artifacts | No rerun after lost reply or uncertain execution; owner-scoped content | Replay/range on real output, controlled restart/cancel/foreign artifact tests | Verified with real local replay/byte ranges; injected process-interruption and cancellation tests | Did not kill FFmpeg or Tectonic mid-render; no interactive reconnect/cancel check. |
-| Visual parity | Preserve existing styling, layout and presentation | Current screenshots plus authoritative comparable baseline | Partially verified; parity still open | Native light/dark captures at 1280×800 now show the start of the long title; offscreen 900×600 kept visible controls within the viewport. The existing mixed dark/light chrome was not redesigned. No approved comparable baseline was available. |
+| Visual baseline | Preserve existing styling, layout and presentation in future builds | Compare matching views against the approved build below | Current Windows build accepted as the forward baseline | Native light/dark views at 1280×800 and offscreen layout checks at 900×600 were observed. Historical visual parity is not claimed. The existing mixed dark/light chrome was not redesigned. |
 | Remote auth, Kotlin, release, deployment | No expansion in this checkpoint | History and diff review | Outside agreed scope | Local actor binding is not authentication. |
 
 ## Native Windows walkthrough
@@ -73,6 +73,23 @@ controls out. Native 1280×800 observations in both themes confirmed the
 prefix and saved stroke on reopen. Automated Qt checks covered 1280×800 and
 900×600 in both themes, with no visible toolbar controls outside the window.
 Short, spaced, unbroken and non-ASCII titles passed focused widget tests.
+
+### Approved forward visual baseline (2026-12-21)
+
+The owner selected Windows build
+[`6ea2bdf2df9d82fd61754ed4c023ffd307b421ce`](https://github.com/DakshayaniRamanesh/AI-TUTOR/commit/6ea2bdf2df9d82fd61754ed4c023ffd307b421ce)
+as the visual comparison point for future changes. This resolves baseline
+selection only. It neither asserts historical parity nor marks unrelated
+Stage 4 acceptance checks complete.
+
+For a comparable rerun, use the guarded desktop acceptance launcher from that
+commit with a new disposable fixture. Match the Windows theme and display
+scaling, compare Home, Subjects, the standalone list and the reopened canvas
+at 1280×800 in light and dark, and verify toolbar bounds at 900×600 separately.
+Use synthetic content (a saved stroke and a long editable title); include the
+title prefix, Save control and existing mixed dark/light chrome. Native
+captures were inspected during the walkthrough; the pinned build and fixture
+procedure are the durable reference, not a repository screenshot archive.
 
 Historical context: [AI-TUTOR PR #4, August 2026](https://github.com/DakshayaniRamanesh/AI-TUTOR/pull/4)
 documents incomplete theme application in the older UI. It is not an approved
