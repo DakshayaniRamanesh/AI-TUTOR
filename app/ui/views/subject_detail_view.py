@@ -141,9 +141,11 @@ class ResourceRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
     
     def _update_retry_visibility(self, status):
-        stored_pdf = status == "STORED" and getattr(self.material, 'resource_type', None) == 'PDF'
-        self.btn_retry.setText('Index' if stored_pdf else 'Retry')
-        self.btn_retry.setVisible(status == "FAILED" or stored_pdf)
+        owned_pdf = (isinstance(self.material, ResourceSummary)
+                     and self.material.resource_type == "PDF"
+                     and status in ("STORED", "PARTIAL"))
+        self.btn_retry.setText("Reindex" if owned_pdf and status == "PARTIAL" else "Index" if owned_pdf else "Retry")
+        self.btn_retry.setVisible(status == "FAILED" or owned_pdf)
 
     def update_status(self, status):
         if getattr(self, 'material_type', None) == "IMAGE" and status == "PARTIAL":

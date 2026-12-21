@@ -11,6 +11,7 @@ Usage (standalone test):
 
 import re
 import json
+import logging
 import os
 from typing import Optional
 
@@ -69,19 +70,17 @@ class PdfHierarchicalParser:
         if not os.path.exists(pdf_path):
             raise FileNotFoundError(f"PDF not found: {pdf_path}")
 
-        doc = fitz.open(pdf_path)
         title = document_title or os.path.splitext(os.path.basename(pdf_path))[0]
+        with fitz.open(pdf_path) as doc:
+            # Try TOC-based hierarchy first, fall back to font-size heuristics.
+            toc_entries = self._extract_toc(doc)
+            if toc_entries:
+                chunks = self._parse_with_toc(doc, toc_entries, subject_id, title)
+            else:
+                chunks = self._parse_with_layout(doc, subject_id, title)
 
-        # Try TOC-based hierarchy first, fall back to font-size heuristics
-        toc_entries = self._extract_toc(doc)
-        if toc_entries:
-            chunks = self._parse_with_toc(doc, toc_entries, subject_id, title)
-        else:
-            chunks = self._parse_with_layout(doc, subject_id, title)
-
-        doc.close()
-        print(f"[PdfHierarchicalParser] Parsed '{title}' → {len(chunks)} chunks "
-              f"({'TOC' if toc_entries else 'layout'} mode)")
+        logging.getLogger(__name__).debug("Parsed %s PDF chunks (%s mode)", len(chunks),
+                                          "TOC" if toc_entries else "layout")
         return chunks
 
     # ── TOC-based parsing ──────────────────────────────────────────────────────

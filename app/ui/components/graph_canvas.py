@@ -14,7 +14,7 @@ Features:
 import math
 from typing import List, Dict, Any, Optional, Tuple
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
+    QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QGraphicsView, QGraphicsScene, QGraphicsEllipseItem, QGraphicsRectItem,
     QGraphicsTextItem, QGraphicsItem, QFrame, QSplitter, QToolTip,
     QGraphicsPolygonItem, QScrollArea
@@ -46,7 +46,7 @@ class DraggableNode(QGraphicsEllipseItem):
         
     def mouseReleaseEvent(self, event):
         super().mouseReleaseEvent(event)
-        if self._start_pos:
+        if self._start_pos is not None:
             end_pos = self.scenePos()
             if end_pos != self._start_pos:
                 center = self.mapToScene(self.boundingRect().center())
@@ -154,7 +154,9 @@ class GraphCanvas(QWidget):
         self.view = QGraphicsView(self.scene, graph_container)
         self.view.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.view.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
+        self._pressed_graph_node = None
         self.view.mousePressEvent = self._on_view_mouse_press
+        self.view.mouseReleaseEvent = self._on_view_mouse_release
         self.view.wheelEvent = self._on_view_wheel
         gc_layout.addWidget(self.view)
 
@@ -742,8 +744,18 @@ class GraphCanvas(QWidget):
 
     def _on_view_mouse_press(self, event):
         item = self.view.itemAt(event.pos())
-        if item and item.data(0):
-            node_name = item.data(0)
+        self._pressed_graph_node = ((item.data(0), event.pos()) if item and item.data(0)
+                                    and event.button() == Qt.MouseButton.LeftButton else None)
+        QGraphicsView.mousePressEvent(self.view, event)
+
+    def _on_view_mouse_release(self, event):
+        pressed, self._pressed_graph_node = self._pressed_graph_node, None
+        QGraphicsView.mouseReleaseEvent(self.view, event)
+        # Let Qt deliver drag/release to the live graphics item first. The
+        # click handler rebuilds the scene, destroying the old mouse target.
+        if (pressed and event.button() == Qt.MouseButton.LeftButton
+                and (event.pos() - pressed[1]).manhattanLength() < QApplication.startDragDistance()):
+            node_name = pressed[0]
             self.selected_node_name = node_name
 
             # Show Tooltip Summary
@@ -765,9 +777,6 @@ class GraphCanvas(QWidget):
                 self.btn_back.adjustSize()
                 self.btn_back.show()
                 self._apply_current_filters()
-        else:
-            QGraphicsView.mousePressEvent(self.view, event)
-
     def _on_view_wheel(self, event):
         zoom_in_factor = 1.15
         zoom_out_factor = 1.0 / zoom_in_factor

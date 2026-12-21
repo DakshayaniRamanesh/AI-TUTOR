@@ -6,7 +6,37 @@ Do not add or replace models, remove existing provider-dependent paths, or
 count injected generation as feature verification: it verifies transport only.
 This decision does not waive interactive desktop or visual acceptance.
 
-## Required parity work before Kotlin (latest owner decision)
+## Explicit PDF indexing and graph build checkpoint
+
+Starting source: `68499d4cd0408f98f9865584820e18761818f52c`. The explicit
+owned Index/Reindex action now atomically commits real lexical chunks, FTS
+updates, observed PDF hierarchy and an idempotency receipt. It preserves
+existing evidence and pinned layout on a retry; parser drift that would
+replace evidence rolls back, with explicit replacement-resource guidance.
+There is no new model or provider. See [contract notes](STAGE4_CONTRACT_CHANGES.md).
+
+Guarded native Windows at 1280×800 reproduced a real indexing failure:
+the parser's Unicode console message raised under redirected CP1252 output.
+The parser now closes the document safely and logs an ASCII summary without
+the document title. After relaunch, the native resource changed from
+`STORED` to “Search ready”; the graph displayed actual PDF headings. A
+separate native fixture showed that the existing mouse-press drill-down
+consumed graph dragging. Moving click navigation to mouse release preserved
+click-to-inspect and let a real drag persist the original Plant Energy node
+with pinned scene coordinates (238.9077, -73.5719). The subject and graph
+reopened; recentering makes screen pixels differ from scene coordinates.
+No real learning data was touched.
+
+Windows regressions (isolated Python + `scripts/run_stage4_offline.py`):
+`-q --disable-warnings --confcutdir=tests/api tests/api tests/integration/test_retrieval_boundaries.py tests/integration/test_material_graph_lifecycle.py`
+passed 173 after the parser fix;
+`-q --disable-warnings --confcutdir=tests/api tests/api/test_owned_graph.py::test_graph_canvas_drag_reaches_item_and_click_still_drills_down`
+passed separately. Tests cover real local PDF and FTS, scoped graph evidence,
+idempotent reindex, fail-before-commit rollback, parser drift, stable drag
+coordinates and click dispatch. Stage 4 remains open for deletion, tutor
+uncertainty, media restore and the remaining native checks.
+
+## Required parity work before Kotlin (owner decision at previous checkpoint)
 
 The owner declined carrying the five outstanding limits into Kotlin. They
 are required work, not accepted exclusions: owned resource indexing,

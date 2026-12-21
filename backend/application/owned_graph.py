@@ -17,7 +17,10 @@ class OwnedGraph:
         with self.workspace.Session() as db:
             self.workspace._authorize_actor(db)
             self.workspace._subject(db, subject_id)
-        return self.query.get_subject_snapshot(subject_id, actor_id=self.workspace.actor)
+        snapshot = self.query.get_subject_snapshot(subject_id, actor_id=self.workspace.actor)
+        if any(node.id.startswith('pdf_') and node.node_type.value == 'RESOURCE' for node in snapshot.nodes):
+            snapshot.build_state = 'PARTIAL'  # Explicit PDF structure, not semantic analysis.
+        return snapshot
 
     def global_snapshot(self):
         with self.workspace.Session() as db:

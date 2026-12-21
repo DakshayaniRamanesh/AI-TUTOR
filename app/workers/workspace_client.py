@@ -62,6 +62,8 @@ class WorkspaceClient:
                     'SUBJECT_NOT_EMPTY':'This subject has dependent records and was not deleted.',
                     'ARTIFACT_UNMANAGED':'This older file is not managed by the local workspace API.',
                     'ARTIFACT_MISSING':'The stored file is missing.',
+                    'OCR_REQUIRED':'No indexable text was found. Scanned documents need OCR.',
+                    'GRAPH_REBUILD_REQUIRED':'Reindexing would change existing evidence. Upload a replacement resource instead.',
                 }
                 raise WorkspaceClientError(specific.get(code, messages.get(response.status, 'The workspace operation was not completed.')),
                                            response.status, result.get('code') if isinstance(result, dict) else None)

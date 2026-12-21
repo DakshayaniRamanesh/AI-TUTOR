@@ -220,6 +220,13 @@ def launch(mode, restart_root=None, *, reopen=False):
                 writer.add_blank_page(width=72, height=72)
                 writer.write(str(root / "Synthetic acceptance.pdf"))
                 (root / "Synthetic malformed.pdf").write_bytes(b"not a PDF")
+                import fitz
+                with fitz.open() as document:
+                    page = document.new_page()
+                    page.insert_text((48, 50), "Plant Energy", fontsize=20)
+                    page.insert_text((48, 75), "Light Reactions", fontsize=15)
+                    page.insert_text((48, 103), "Chlorophyll transfers absorbed light energy into chemical reactions.", fontsize=10)
+                    document.save(root / "Plant Energy Synthetic.pdf")
                 for name, factory in (("TUTOR", create_local_tutor_app),
                                       ("WORKSPACE", create_local_workspace_app)):
                     listener = socket.socket()

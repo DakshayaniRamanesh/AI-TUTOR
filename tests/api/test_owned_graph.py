@@ -99,3 +99,35 @@ def test_opt_in_global_graph_uses_existing_offscreen_canvas(subjects,monkeypatch
     assert view._graph_worker is None
     assert len(snapshots)==1 and {node.subject_id for node in snapshots[0].nodes}=={'a','c'}
     view.close()
+
+def test_graph_canvas_drag_reaches_item_and_click_still_drills_down():
+    from PyQt6.QtCore import QPoint, Qt
+    from PyQt6.QtTest import QTest
+    from PyQt6.QtWidgets import QApplication
+    from app.ui.components.graph_canvas import DraggableNode, GraphCanvas
+    from shared.contracts.graph_contracts import GraphNodeDTO, GraphSnapshot
+
+    qt = QApplication.instance() or QApplication([])
+    canvas = GraphCanvas()
+    canvas.resize(1050, 650)
+    canvas.show()
+    shot = GraphSnapshot(scope='SUBJECT', scope_id='sample', revision=1, nodes=[
+        GraphNodeDTO(id='dot', subject_id='sample', canonical_key='dot', display_name='Fixture',
+                     node_type='CONCEPT', extraction_mode='OFFLINE_STRUCTURAL')])
+    canvas.set_snapshot(shot)
+    qt.processEvents()
+    item = next(obj for obj in canvas.scene.items() if isinstance(obj, DraggableNode))
+    start = canvas.view.mapFromScene(item.mapToScene(item.rect().center()))
+    viewport = canvas.view.viewport()
+    receipt = []
+    canvas.node_layout_changed.connect(lambda *values: receipt.append(values))
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=start)
+    end = start + QPoint(40, 24)
+    QTest.mouseMove(viewport, end)
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=end)
+    assert receipt and receipt[0][:3] == ('dot', 'SUBJECT', 'sample')
+    assert canvas.active_node is None
+    moved = canvas.view.mapFromScene(item.mapToScene(item.rect().center()))
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=moved)
+    assert len(receipt) == 1 and canvas.active_node == 'dot'
+    canvas.close()

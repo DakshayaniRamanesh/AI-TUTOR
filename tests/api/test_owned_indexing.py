@@ -82,3 +82,83 @@ def test_unmigrated_fts_schema_is_not_silently_created(subjects):
     reply=api.post(BASE+'/'+item['id']+'/index',json={'request_id':'index'})
     assert reply.status_code==503 and reply.json()['code']=='LEXICAL_SCHEMA_UNAVAILABLE'
     assert api.get(BASE+'/'+item['id']).json()['chunk_count']==0
+
+
+def hierarchy_pdf():
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.insert_text((50, 45), 'Plant Energy', fontsize=20)
+        page.insert_text((50, 72), 'Light Reactions', fontsize=15)
+        page.insert_text((50, 102), 'Chlorophyll transfers absorbed light energy into chemical reactions in plants.', fontsize=10)
+        other = doc.new_page()
+        other.insert_text((50, 55), 'Stomata exchange gases.', fontsize=10)
+        return doc.tobytes()
+
+
+def test_index_builds_only_evidenced_structure_and_preserves_positions(migrated):
+    api, _, factory = migrated
+    item = send(api, hierarchy_pdf(), name='Plant energy.pdf', mime='application/pdf').json()
+    route = BASE + '/' + item['id'] + '/index'
+    graph_route = '/api/v1/subjects/c/graph'
+    assert api.get(graph_route).json()['nodes'] == []
+    response = api.post(route, json={'request_id': 'graph-1'})
+    assert response.status_code == 200, response.text
+    graph = api.get(graph_route).json()
+    assert graph['build_state'] == 'PARTIAL'
+    section = next(n for n in graph['nodes'] if n['display_name'] == 'Light Reactions')
+    assert section['node_type'] == 'CONCEPT' and section['extraction_mode'] == 'OFFLINE_STRUCTURAL'
+    assert all(e['relation_type'] == 'PART_OF' for e in graph['edges'])
+    evidence = section['evidence'][0]
+    assert evidence['page_number'] == 1 and evidence['material_id'] == item['id']
+    for keyword, page in [('chlorophyll', 1), ('stomata', 2)]:
+        hit = api.post('/api/v1/subjects/c/search', json={'query': keyword}).json()['items'][0]
+        assert hit['page_number'] == page and hit['material_id'] == item['id']
+    reply = api.put(graph_route + '/layout/' + section['id'],
+                    json={'request_id': 'move-light', 'x': 14, 'y': 27})
+    assert reply.status_code == 204, reply.text
+    assert api.post(route, json={'request_id': 'graph-2'}).status_code == 200
+    after = api.get(graph_route).json()
+    assert after['nodes'] == graph['nodes'] and after['edges'] == graph['edges']
+    assert after['layout'][section['id']]['x'] == 14
+    assert api.get('/api/v1/subjects/b/graph').status_code == 404
+
+
+def test_index_graph_failure_rolls_back_fts_and_retries(migrated, monkeypatch):
+    from backend.application import owned_indexing
+    api, _, _ = migrated
+    item = send(api, hierarchy_pdf(), name='Plant energy.pdf', mime='application/pdf').json()
+    route = BASE + '/' + item['id'] + '/index'
+    build = owned_indexing.build_pdf_graph
+
+    def interrupted(*args):
+        build(*args)
+        raise RuntimeError('synthetic interruption before SQLite commit')
+
+    monkeypatch.setattr(owned_indexing, 'build_pdf_graph', interrupted)
+    assert api.post(route, json={'request_id': 'graph-retry'}).status_code == 500
+    assert api.get(BASE + '/' + item['id']).json()['ingestion_status'] == 'STORED'
+    assert api.get('/api/v1/subjects/c/graph').json()['nodes'] == []
+    assert api.post('/api/v1/subjects/c/search', json={'query': 'chlorophyll'}).json()['items'] == []
+    monkeypatch.setattr(owned_indexing, 'build_pdf_graph', build)
+    assert api.post(route, json={'request_id': 'graph-retry'}).status_code == 200
+
+
+def test_parser_drift_refuses_to_replace_existing_evidence(migrated, monkeypatch):
+    from backend.workspace.pdf_hierarchical_parser import PdfHierarchicalParser
+    api, _, _ = migrated
+    item = send(api, hierarchy_pdf(), name='Plant energy.pdf', mime='application/pdf').json()
+    route = BASE + '/' + item['id'] + '/index'
+    assert api.post(route, json={'request_id': 'first-index'}).status_code == 200
+    before = api.get('/api/v1/subjects/c/graph').json()
+    parse = PdfHierarchicalParser.parse
+
+    def changed(*args):
+        values = parse(*args)
+        values[0]['text'] += ' Changed.'
+        return values
+
+    monkeypatch.setattr(PdfHierarchicalParser, 'parse', changed)
+    reply = api.post(route, json={'request_id': 'changed-index'})
+    assert reply.status_code == 409 and reply.json()['code'] == 'GRAPH_REBUILD_REQUIRED'
+    after = api.get('/api/v1/subjects/c/graph').json()
+    assert after['nodes'] == before['nodes'] and after['edges'] == before['edges']
