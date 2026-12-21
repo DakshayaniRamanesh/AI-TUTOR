@@ -49,12 +49,23 @@ def _install_notebook_smoke():
                         QtWidgets.QInputDialog.getText = original
                     board_id = main._current_notebook_id
                     assert board_id and main.lbl_save_status.text() == "Saved"
-                    main.scene.clear()
-                    main._on_load_notebook_requested(board_id)
+                    # Leave the saved scene before reopening through visible navigation.
+                    main._on_canvas_back_clicked()
+                    QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
+                    assert main._current_notebook_id is None
+                    assert not any(item.get("text") == marker for item in main.scene.to_dict_list())
+                    QtTest.QTest.mouseClick(main._sidebar_btn_map["notebooks"], QtCore.Qt.MouseButton.LeftButton)
+                    QtTest.QTest.mouseClick(main.subjects_list_view.btn_standalone, QtCore.Qt.MouseButton.LeftButton)
+                    assert main.main_stack.currentWidget() is main.notebooks_panel
+                    from app.ui.views.notebooks_panel import NotebookRowWidget
+                    row = next(item for item in main.notebooks_panel.findChildren(NotebookRowWidget)
+                               if item.notebook_id == board_id and item.isVisible())
+                    QtTest.QTest.mouseClick(row.findChild(QtWidgets.QPushButton, "BtnOpen"),
+                                            QtCore.Qt.MouseButton.LeftButton)
                     assert main._current_notebook_id == board_id
                     assert main.current_board.title == title
                     assert any(item.get("text") == marker for item in main.scene.to_dict_list())
-                    print("Qt notebook round trip passed: new canvas, real save, clear, reopen, title and note retained.", flush=True)
+                    print("Qt notebook round trip passed: new canvas, real save, leave, visible standalone list, reopen.", flush=True)
                 except Exception:
                     traceback.print_exc()
                     self.exit(1)

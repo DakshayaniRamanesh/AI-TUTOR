@@ -85,6 +85,45 @@ def create_notebook(name: str, subject_id: Optional[str] = None, override_id: st
             
         return notebook
 
+def save_desktop_notebook(notebook_id, name, items, subject_id, *, create=False):
+    """Keep desktop SQL metadata and the canonical board/index on the same ID.
+
+    Flush SQL before writing files. A filesystem failure prevents SQL commit.
+    These stores are not one transaction; report a partial failure and let the
+    same desktop request retry rather than creating another notebook.
+    """
+    from .notebook_storage import NotebookStorage
+
+    with SessionLocal.begin() as db:
+        notebook = db.get(Notebook, notebook_id)
+        if notebook is None:
+            if not create:
+                raise ValueError("Notebook metadata is missing; reopen or review storage before saving.")
+            notebook = Notebook(id=notebook_id, name=name, subject_id=subject_id)
+            db.add(notebook)
+        elif notebook.subject_id != subject_id:
+            raise ValueError("Notebook subject does not match the open canvas.")
+        notebook.name = name
+        notebook.updated_at = datetime.datetime.utcnow()
+        db.flush()
+        NotebookStorage.save_notebook(notebook_id, name, items, subject_id=subject_id)
+
+
+def owned_standalone_notebook_ids(actor_id):
+    """Blank notebooks are discoverable via this actor's persisted session evidence."""
+    if not actor_id:
+        return set()
+    from sqlalchemy import select
+    from .models.learning import LearningSession
+
+    with SessionLocal() as db:
+        return set(db.scalars(
+            select(Notebook.id).join(LearningSession, LearningSession.notebook_id == Notebook.id)
+            .where(Notebook.subject_id.is_(None), LearningSession.subject_id.is_(None),
+                   LearningSession.user_id == actor_id)
+        ))
+
+
 def delete_subject(subject_id: str):
     """Deletes a subject and all its related cascades (notebooks, sessions, graph, materials) from the DB."""
     from sqlalchemy import text

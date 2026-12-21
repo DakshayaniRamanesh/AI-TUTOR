@@ -258,6 +258,7 @@ class MainWindow(QMainWindow):
 
         # ID of the currently open notebook and active subject. None = demo/unsaved canvas.
         self._current_notebook_id: str | None = None
+        self._pending_notebook_id: tuple[str, str] | None = None
         self.current_subject_id: str | None = None
         # Single-shot debounce timer: fires _do_autosave after user pauses editing.
         self._autosave_timer = QTimer(self)
@@ -457,6 +458,9 @@ class MainWindow(QMainWindow):
 
         # Connect Navigation Signals
         def _open_blank():
+            if not self._finish_pending_notebook_save():
+                return
+            self._pending_notebook_id = None
             self._clear_active_requests("blank_canvas")
             self.subject_detail_view.current_subject_id = None
             self.current_subject_id = None
@@ -497,6 +501,7 @@ class MainWindow(QMainWindow):
 
         self.subjects_list_view.go_back.connect(_go_home)
         self.subjects_list_view.open_subject_detail.connect(self._on_open_subject_detail)
+        self.subjects_list_view.open_standalone_notebooks.connect(self._open_standalone_notebooks)
 
         self.subject_detail_view.go_back.connect(_open_subjects_list)
 
@@ -515,7 +520,7 @@ class MainWindow(QMainWindow):
 
         # Notebooks View Panel
         self.notebooks_panel = NotebooksPanel(self.main_stack)
-        self.notebooks_panel.open_notebook_requested.connect(self._on_load_notebook_requested)
+        self.notebooks_panel.open_notebook_requested.connect(self._open_notebook_from_list)
         self.notebooks_panel.create_notebook_requested.connect(self._on_new_notebook_requested)
         self.notebooks_panel.git_vcs_requested.connect(self._on_notebook_git_requested)
         self.notebooks_panel.folder_navigated.connect(self._on_panel_folder_navigated)
@@ -557,8 +562,11 @@ class MainWindow(QMainWindow):
 
     def _on_open_subject_detail(self, subject_id: str):
         """Loads the requested subject from the DB and switches the view."""
+        if not self._finish_pending_notebook_save():
+            return
         self._clear_active_requests("subject_switch")
-        self.current_subject_id = subject_id
+        if self._current_notebook_id is None:
+            self.current_subject_id = subject_id
         self.subject_detail_view.load_subject(subject_id)
         self.main_stack.setCurrentWidget(self.subject_detail_view)
         self._update_context_indicator()
@@ -1959,7 +1967,10 @@ class MainWindow(QMainWindow):
         self.lbl_zoom.setText(f"{int(zoom_factor * 100)}%")
 
     def _on_title_changed(self):
-        self.current_board.title = self.title_edit.text()
+        title = self.title_edit.text().strip() or "Untitled Notebook"
+        if title != self.current_board.title:
+            self.current_board.title = title
+            self._on_scene_changed()
 
     def _on_sidebar_changed(self, row: int):
         if row == 0:
@@ -2115,46 +2126,51 @@ class MainWindow(QMainWindow):
         self.folder_tree.select_folder(folder_id or "")
 
     def _on_toolbar_save(self):
-        """Manual Save: immediately serializes the live scene and writes to disk.
-        No dialog — saves with the current notebook name. Shows brief status feedback.
-        """
-        if not self._current_notebook_id:
-            # No notebook open yet: prompt for name and create one
+        """Persist a new notebook once, then keep that identity across saves."""
+        if self._current_notebook_id:
+            self._autosave_timer.stop()
+            self._do_autosave(manual=True)
+            return
+
+        pending = self._pending_notebook_id
+        if pending is None:
             current_name = self.current_board.title or "Untitled Notebook"
             name, ok = QInputDialog.getText(self, "Save New Notebook", "Enter Notebook Name:", text=current_name)
             if not (ok and name.strip()):
                 return
-            try:
-                meta = NotebookStorage.create_notebook(name.strip(), subject_id=self.current_subject_id)
-                from app.storage.database_ops import create_notebook as db_create_notebook
-                db_create_notebook(name.strip(), self.current_subject_id, override_id=meta["id"])
-                self._current_notebook_id = meta["id"]
-                self.current_board.board_id = meta["id"]
-                self.current_board.title = meta["name"]
-                self.title_edit.setText(meta["name"])
-                self.scene.set_notebook_id(meta["id"])
-                if self.current_learning_session_id:
-                    self.memory_repo.bind_session_context(
-                        self.current_learning_session_id,
-                        notebook_id=meta["id"],
-                        user_id=self.current_user_id,
-                        subject_id=self.current_subject_id,
-                    )
-                else:
-                    self.current_learning_session_id = self.memory_repo.get_or_create_active_session(
-                        notebook_id=meta["id"], user_id=self.current_user_id, subject_id=self.current_subject_id
-                    )
-                    self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
-                self.learning_controller.current_session_id = self.current_learning_session_id
-                self.learning_controller.current_attempt_id = self.current_attempt_id
-            except Exception as err:
-                traceback.print_exc()
-                QMessageBox.warning(self, "Save Failed", f"Could not create notebook:\n{err}")
-                return
+            self._pending_notebook_id = (f"nb_{uuid.uuid4().hex}", name.strip())
+        notebook_id, name = self._pending_notebook_id
+        try:
+            from app.storage.database_ops import save_desktop_notebook
 
-        self._do_autosave(manual=True)
+            self._set_save_status("Saving...")
+            save_desktop_notebook(notebook_id, name, self.scene.to_dict_list(),
+                                  self.current_subject_id, create=True)
+            if self.current_learning_session_id:
+                self.memory_repo.bind_session_context(
+                    self.current_learning_session_id, notebook_id=notebook_id,
+                    user_id=self.current_user_id, subject_id=self.current_subject_id,
+                )
+            else:
+                self.current_learning_session_id = self.memory_repo.get_or_create_active_session(
+                    notebook_id=notebook_id, user_id=self.current_user_id, subject_id=self.current_subject_id,
+                )
+                self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
+            self.learning_controller.current_session_id = self.current_learning_session_id
+            self.learning_controller.current_attempt_id = self.current_attempt_id
+            self._current_notebook_id = notebook_id
+            self.current_board.board_id = notebook_id
+            self.current_board.title = name
+            self.title_edit.setText(name)
+            self.scene.set_notebook_id(notebook_id)
+            self._pending_notebook_id = None
+        except Exception as err:
+            traceback.print_exc()
+            self._set_save_status("Save failed!")
+            QMessageBox.warning(self, "Save Failed", f"Could not save notebook:\n{err}")
+            return
+        self._set_save_status("Saved", clear_after_ms=2000)
 
-    # ── Autosave Helpers ──────────────────────────────────────────────────────
 
     def _on_scene_changed(self):
         """Called whenever the canvas is mutated. Resets the debounce timer.
@@ -2173,17 +2189,22 @@ class MainWindow(QMainWindow):
             self._set_save_status("Saving...")
             name = self.current_board.title or "Untitled Notebook"
             items_data = self.scene.to_dict_list()
-            NotebookStorage.save_notebook(
-                self._current_notebook_id, name, items_data, subject_id=self.current_subject_id
-            )
-            if hasattr(self, 'notebooks_panel'):
-                self.notebooks_panel.refresh()
+            from app.storage.database_ops import save_desktop_notebook
+            save_desktop_notebook(self._current_notebook_id, name, items_data, self.current_subject_id)
             self._set_save_status("Saved", clear_after_ms=2000)
+            return True
         except Exception as err:
             traceback.print_exc()
             self._set_save_status("Save failed!")
             if manual:
                 QMessageBox.warning(self, "Save Failed", f"Could not save notebook:\n{err}")
+            return False
+
+    def _finish_pending_notebook_save(self):
+        if not self._autosave_timer.isActive() or not self._current_notebook_id:
+            return True
+        self._autosave_timer.stop()
+        return self._do_autosave(manual=True)
 
     def _set_save_status(self, text: str, clear_after_ms: int = 0):
         """Updates the save status label and optionally schedules it to clear."""
@@ -2213,7 +2234,27 @@ class MainWindow(QMainWindow):
         self._set_save_status(message, clear_after_ms=3000)
 
 
+    def _open_standalone_notebooks(self):
+        try:
+            self.notebooks_panel.show_standalone(self.current_user_id)
+        except Exception as err:
+            QMessageBox.warning(self, "Notebooks unavailable", str(err))
+            return
+        self.folder_tree.setVisible(False)
+        self.main_stack.setCurrentWidget(self.notebooks_panel)
+        self._set_sidebar_active_button("notebooks")
+
+    def _open_notebook_from_list(self, notebook_id: str):
+        if self.notebooks_panel._standalone:
+            from app.storage.database_ops import owned_standalone_notebook_ids
+            if notebook_id not in owned_standalone_notebook_ids(self.current_user_id):
+                QMessageBox.warning(self, "Notebook unavailable", "This standalone notebook is not available.")
+                return
+        self._on_load_notebook_requested(notebook_id)
+
     def _on_load_notebook_requested(self, notebook_id: str):
+        if not self._finish_pending_notebook_save():
+            return
         try:
             # Stop any voice narration and clear pending OCR
             from app.services.tutoring.voice_service import VoiceNarrationService
@@ -2223,7 +2264,10 @@ class MainWindow(QMainWindow):
 
             self._clear_active_requests("notebook_switch")
             payload = NotebookStorage.load_notebook(notebook_id)
-            self._current_notebook_id = payload.get("board_id", notebook_id)
+            if payload.get("board_id", notebook_id) != notebook_id:
+                raise ValueError("Stored notebook ID does not match the requested notebook.")
+            self._pending_notebook_id = None
+            self._current_notebook_id = notebook_id
             self.current_board.board_id = payload.get("board_id", notebook_id)
             self.current_board.title = payload.get("title", "Notebook")
             self.title_edit.setText(self.current_board.title)

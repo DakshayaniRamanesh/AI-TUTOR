@@ -205,7 +205,7 @@ class NotebookRowWidget(QFrame):
     rename_requested = pyqtSignal(str)      # notebook_id
     move_requested = pyqtSignal(str)        # notebook_id
 
-    def __init__(self, data: dict, parent=None):
+    def __init__(self, data: dict, parent=None, *, reopen_only=False):
         super().__init__(parent)
         self.notebook_id = data.get("id", "")
         self.notebook_name = data.get("name", "Untitled Notebook")
@@ -296,6 +296,7 @@ class NotebookRowWidget(QFrame):
         layout.addStretch()
         layout.addWidget(btn_open)
         layout.addWidget(btn_more)
+        btn_more.setVisible(not reopen_only)
 
     def _show_context_menu(self):
         c = ThemeManager.instance().get_colors()
@@ -392,6 +393,8 @@ class NotebooksPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_folder_id = None  # None = root
+        self._standalone = False
+        self._standalone_actor = None
         self.setObjectName("NotebooksPanelRoot")
         self._setup_ui()
         ThemeManager.instance().theme_changed.connect(self._apply_theme)
@@ -455,6 +458,16 @@ class NotebooksPanel(QWidget):
 
         self.btn_new.setStyleSheet(primary_button_qss(c))
         self.btn_new_folder.setStyleSheet(ghost_button_qss(c))
+
+    def show_standalone(self, actor_id):
+        """Use the existing list as an open-only view of this actor's standalone boards."""
+        self._standalone = True
+        self._standalone_actor = actor_id
+        self.lbl_header.setText("Standalone notebooks")
+        self.btn_new.hide()
+        self.btn_new_folder.hide()
+        self.breadcrumb.hide()
+        self.refresh()
 
     def navigate_to_folder(self, folder_id):
         """Navigate into a folder (folder_id=None = root). Called by breadcrumb and folder card double-click."""
@@ -553,8 +566,9 @@ class NotebooksPanel(QWidget):
     def refresh(self):
         """Re-renders breadcrumb, folder cards, and notebook cards for current folder."""
         # Update breadcrumb
-        path = NotebookStorage.get_breadcrumb_path(self._current_folder_id)
-        self.breadcrumb.set_path(path)
+        if not self._standalone:
+            path = NotebookStorage.get_breadcrumb_path(self._current_folder_id)
+            self.breadcrumb.set_path(path)
 
         # Clear existing cards
         while self.list_layout.count():
@@ -563,14 +577,22 @@ class NotebooksPanel(QWidget):
                 child.widget().deleteLater()
 
         # Load folders in current folder
-        folders = [f for f in NotebookStorage.get_folders() if f.get('parent_id') == self._current_folder_id]
-        # Load notebooks in current folder
-        notebooks = [nb for nb in NotebookStorage.get_index() if nb.get('folder_id') == self._current_folder_id]
+        if self._standalone:
+            from app.storage.database_ops import owned_standalone_notebook_ids
+            allowed = owned_standalone_notebook_ids(self._standalone_actor)
+            folders = []
+            notebooks = [nb for nb in NotebookStorage.get_index()
+                         if nb.get("id") in allowed and nb.get("subject_id") is None]
+        else:
+            folders = [f for f in NotebookStorage.get_folders() if f.get('parent_id') == self._current_folder_id]
+            notebooks = [nb for nb in NotebookStorage.get_index() if nb.get('folder_id') == self._current_folder_id]
 
         c = ThemeManager.instance().get_colors()
 
         if not folders and not notebooks:
-            empty_lbl = QLabel("This folder is empty. Create a notebook or subfolder above.", self)
+            message = ("No saved standalone notebooks. Start a new canvas from Home."
+                       if self._standalone else "This folder is empty. Create a notebook or subfolder above.")
+            empty_lbl = QLabel(message, self)
             empty_lbl.setStyleSheet(f"font-size: 12px; color: {c['text_secondary']}; font-family: {MONO_FONT}; padding: 30px;")
             empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.list_layout.addWidget(empty_lbl)
@@ -599,7 +621,7 @@ class NotebooksPanel(QWidget):
             self.list_layout.addWidget(lbl_sec_n)
 
             for nb in notebooks:
-                row = NotebookRowWidget(nb, parent=self)
+                row = NotebookRowWidget(nb, parent=self, reopen_only=self._standalone)
                 row.open_clicked.connect(self.open_notebook_requested.emit)
                 row.share_clicked.connect(self._open_share_dialog)
                 row.rename_requested.connect(self._rename_notebook)

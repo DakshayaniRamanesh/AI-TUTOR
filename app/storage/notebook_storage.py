@@ -257,6 +257,7 @@ class NotebookStorage:
         for entry in index:
             if entry["id"] == notebook_id:
                 entry["name"] = name
+                entry["subject_id"] = subject_id
                 entry["updated_at"] = now_str
                 found = True
                 break
@@ -266,6 +267,7 @@ class NotebookStorage:
                 "id": notebook_id,
                 "name": name,
                 "folder_id": None,
+                "subject_id": subject_id,
                 "created_at": now_str,
                 "updated_at": now_str,
             })

@@ -19,6 +19,7 @@ from datetime import datetime
 
 class SubjectsListView(QWidget):
     open_subject_detail = pyqtSignal(str)
+    open_standalone_notebooks = pyqtSignal()
     go_back = pyqtSignal()
 
     def __init__(self, parent=None):
@@ -60,6 +61,11 @@ class SubjectsListView(QWidget):
         self.search_input.setFixedWidth(200)
         self.search_input.textChanged.connect(self._filter_subjects)
         header_layout.addWidget(self.search_input)
+
+        self.btn_standalone = QPushButton("Standalone notebooks")
+        self.btn_standalone.clicked.connect(self.open_standalone_notebooks.emit)
+        self.btn_standalone.setCursor(Qt.CursorShape.PointingHandCursor)
+        header_layout.addWidget(self.btn_standalone)
 
         self.btn_new = QPushButton("New subject")
         self.btn_new.clicked.connect(self._on_new_subject)
@@ -104,6 +110,7 @@ class SubjectsListView(QWidget):
             font-family: {DISPLAY_FONT};
         """)
 
+        self.btn_standalone.setStyleSheet(ghost_button_qss(c, radius=6))
         self.btn_new.setStyleSheet(primary_button_qss(c, radius=6))
         
         self.search_input.setStyleSheet(f"""
