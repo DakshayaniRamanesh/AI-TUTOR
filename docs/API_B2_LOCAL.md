@@ -54,3 +54,5 @@ Executed before publication: 57 API tests passed (545 warnings, 23.54s); eight p
 No live provider, TCP serving, authenticated remote access, GUI/API cutover, physical device, real-data migration, deployment or Kotlin client was verified. Remaining Stage 4 gates include desktop transport, owned resource/search/graph/history APIs and durable media jobs. Known math limitations remain separate expected failures.
 
 Rollback this API slice as a unit. Migration is additive; downgrade deletes API snapshots/receipts. Source reversion does not roll back domain writes. No real-data migration/downgrade is authorized here.
+
+See [the opt-in desktop Check Step pilot](API_DESKTOP_CHECK_STEP.md) for the first transport checkpoint.

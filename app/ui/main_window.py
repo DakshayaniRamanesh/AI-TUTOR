@@ -1305,8 +1305,13 @@ class MainWindow(QMainWindow):
                 active_block_id=block.block_id
             )
             
+        import os
+        from app.workers.local_tutor_transport import select_check_step_processor
+
+        processor = select_check_step_processor(self.tutor_orchestrator, req_mode, os.environ)
         context_req = ContextRequest(
             request_id=str(uuid.uuid4()),
+            user_id=getattr(self, "current_user_id", None) if processor is not self.tutor_orchestrator else None,
             subject_id=getattr(self, "current_subject_id", None),
             notebook_id=getattr(self, "_current_notebook_id", None),
             session_id=getattr(self, "current_learning_session_id", None),
@@ -1326,7 +1331,7 @@ class MainWindow(QMainWindow):
         self._register_active_request("check_step", context_req)
 
         worker = TutorWorker(
-            context_req, clean_pos, self.tutor_orchestrator, 
+            context_req, clean_pos, processor,
             source_stroke_ids, parent=self
         )
 
@@ -1369,9 +1374,14 @@ class MainWindow(QMainWindow):
 
         def _on_error(err):
             print(f"[TutorWorker] Error: {err}")
+            stale = self._is_request_stale("check_step", worker.request)
             self._complete_active_request("check_step", getattr(worker.request, "request_id", None))
-            self.magic_orb.set_state("error")
-            QTimer.singleShot(1500, lambda: self.magic_orb.set_state("idle", ""))
+            if not stale:
+                if processor is not self.tutor_orchestrator:
+                    self._on_auto_ai_failed(err)
+                else:
+                    self.magic_orb.set_state("error")
+                    QTimer.singleShot(1500, lambda: self.magic_orb.set_state("idle", ""))
             if worker in self._solver_workers:
                 self._solver_workers.remove(worker)
 
