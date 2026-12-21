@@ -1,0 +1,38 @@
+"""Versioned route adapter for the optional trusted-local workspace."""
+from fastapi import Depends, Query
+from fastapi.responses import JSONResponse, Response
+
+from backend.application.owned_workspace import WorkspaceError
+from .v1 import _require_local_origin
+from shared.contracts.owned_workspace import CreateSubject, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
+
+
+def register_workspace_routes(app, service, require_json):
+    def call(method, *args):
+        try:
+            return method(*args)
+        except WorkspaceError as error:
+            return JSONResponse(status_code=error.status, content={'code': error.code, 'detail': error.detail})
+        except Exception:
+            return JSONResponse(status_code=500, content={
+                'code': 'WORKSPACE_FAILED', 'detail': 'Workspace operation could not be completed.',
+            })
+
+    @app.get('/api/v1/subjects', response_model=SubjectPage, dependencies=[Depends(_require_local_origin)])
+    def subjects(after: WorkspaceId | None = None, limit: int = Query(50, ge=1, le=100)):
+        return call(service.list_subjects, after, limit)
+
+    @app.get('/api/v1/subjects/{subject_id}', response_model=SubjectSummary, dependencies=[Depends(_require_local_origin)])
+    def subject(subject_id: WorkspaceId):
+        return call(service.subject_detail, subject_id)
+
+    @app.post('/api/v1/subjects', response_model=SubjectSummary, status_code=201,
+              dependencies=[Depends(require_json)])
+    def create(payload: CreateSubject):
+        return call(service.create_subject, payload)
+
+    @app.delete('/api/v1/subjects/{subject_id}', status_code=204,
+                dependencies=[Depends(require_json)])
+    def delete(subject_id: WorkspaceId, payload: SubjectMutation):
+        result = call(service.delete_empty_subject, subject_id, payload)
+        return Response(status_code=204) if result is None else result

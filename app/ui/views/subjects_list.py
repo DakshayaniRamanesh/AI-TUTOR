@@ -4,11 +4,15 @@ Phase 2: Premium Subject Workspace - Subjects List View
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, 
-    QScrollArea, QGridLayout, QInputDialog, QFrame, QLineEdit, QSizePolicy
+    QScrollArea, QGridLayout, QInputDialog, QFrame, QLineEdit, QSizePolicy, QMessageBox
 )
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QCursor
-from app.storage.database_ops import get_user_subjects, create_subject, get_or_create_user
+import os
+from app.storage.database_ops import get_user_subjects, create_subject, get_or_create_user, get_existing_user
+from app.workers.workspace_client import WorkspaceClient
+from app.workers.workspace_worker import WorkspaceWorker
+from shared.contracts.owned_workspace import SubjectSummary
 from ..theme_manager import ThemeManager
 from ..kestrel_theme import MONO_FONT, DISPLAY_FONT, primary_button_qss, ghost_button_qss
 from datetime import datetime
@@ -19,7 +23,11 @@ class SubjectsListView(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.current_user = get_or_create_user("student_01")
+        use_workspace = os.environ.get('KESTREL_WORKSPACE_TRANSPORT') == 'local-api'
+        self.current_user = (get_existing_user if use_workspace else get_or_create_user)("student_01")
+        self.workspace = WorkspaceClient(getattr(self.current_user, 'id', None), os.environ) if use_workspace else None
+        self._workspace_worker = None
+        self._reload_after_create = False
         self._setup_ui()
         ThemeManager.instance().theme_changed.connect(self._apply_theme)
         self._apply_theme(ThemeManager.instance().current_theme)
@@ -123,12 +131,40 @@ class SubjectsListView(QWidget):
                     widget.setVisible(query in widget.subject_name.lower())
 
     def refresh_subjects(self):
+        if self.workspace is not None:
+            self._start_workspace(self.workspace.subjects, self._show_subjects)
+        else:
+            self._show_subjects(get_user_subjects(self.current_user.id))
+
+    def _start_workspace(self, action, on_result):
+        if self._workspace_worker is not None:
+            return
+        worker = WorkspaceWorker(action, parent=self)
+        self._workspace_worker = worker
+        worker.result.connect(on_result)
+        worker.error.connect(self._workspace_error)
+        worker.finished.connect(self._workspace_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _workspace_error(self, message):
+        QMessageBox.warning(self, "Subjects", message)
+
+    def _workspace_finished(self):
+        self._workspace_worker = None
+        if self._reload_after_create:
+            self._reload_after_create = False
+            self.refresh_subjects()
+
+    def _subject_created(self, result):
+        self._reload_after_create = True
+
+    def _show_subjects(self, subjects):
         for i in reversed(range(self.grid_layout.count())): 
             widget_to_remove = self.grid_layout.itemAt(i).widget()
             if widget_to_remove:
                 widget_to_remove.setParent(None)
 
-        subjects = get_user_subjects(self.current_user.id)
         c = ThemeManager.instance().get_colors()
         
         if not subjects:
@@ -233,27 +269,36 @@ class SubjectsListView(QWidget):
         c_layout.addLayout(header_layout)
 
         # Stats Grid
-        nb_count = len(subject.notebooks)
-        mat_count = len(subject.materials)
-        vid_count = len(subject.videos)
-        
-        ready_count = 0
-        search_ready_count = 0
-        proc_count = 0
-        failed_count = 0
-        
-        for m in subject.materials:
-            s = m.ingestion_status
-            if s == "READY":
-                ready_count += 1
-            elif s == "PARTIAL":
-                # Both PDFs (lexical) and Images (stored) that are partial go to search-ready / stored pool
-                search_ready_count += 1
-            elif s in ("REGISTERED", "EXTRACTING", "INDEXING"):
-                proc_count += 1
-            elif s == "FAILED":
-                failed_count += 1
-                
+        if isinstance(subject, SubjectSummary):
+            nb_count = subject.notebook_count
+            mat_count = subject.material_count
+            vid_count = subject.video_count
+            ready_count = subject.ready_count
+            search_ready_count = subject.partial_count
+            proc_count = subject.processing_count
+            failed_count = subject.failed_count
+        else:
+            nb_count = len(subject.notebooks)
+            mat_count = len(subject.materials)
+            vid_count = len(subject.videos)
+
+            ready_count = 0
+            search_ready_count = 0
+            proc_count = 0
+            failed_count = 0
+
+            for m in subject.materials:
+                s = m.ingestion_status
+                if s == "READY":
+                    ready_count += 1
+                elif s == "PARTIAL":
+                    # Both PDFs (lexical) and Images (stored) that are partial go to search-ready / stored pool
+                    search_ready_count += 1
+                elif s in ("REGISTERED", "EXTRACTING", "INDEXING"):
+                    proc_count += 1
+                elif s == "FAILED":
+                    failed_count += 1
+
         stats_layout = QVBoxLayout()
         stats_layout.setSpacing(4)
         
@@ -295,8 +340,8 @@ class SubjectsListView(QWidget):
         # Footer
         footer_layout = QHBoxLayout()
         
-        last_updated = subject.created_at
-        if subject.notebooks:
+        last_updated = subject.last_updated if isinstance(subject, SubjectSummary) else subject.created_at
+        if not isinstance(subject, SubjectSummary) and subject.notebooks:
             last_updated = max((nb.updated_at for nb in subject.notebooks if nb.updated_at), default=last_updated)
             
         if last_updated:
@@ -320,5 +365,11 @@ class SubjectsListView(QWidget):
     def _on_new_subject(self):
         name, ok = QInputDialog.getText(self, "New Subject", "Enter subject name (e.g. Algebra Essentials):")
         if ok and name.strip():
-            create_subject(self.current_user.id, name.strip())
-            self.refresh_subjects()
+            if self.workspace is not None:
+                if self._workspace_worker is not None:
+                    self._workspace_error("A workspace request is already running.")
+                    return
+                self._start_workspace(lambda: self.workspace.create_subject(name.strip()), self._subject_created)
+            else:
+                create_subject(self.current_user.id, name.strip())
+                self.refresh_subjects()

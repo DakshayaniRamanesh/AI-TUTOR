@@ -23,11 +23,16 @@ def get_or_create_user(username: str) -> User:
             db.refresh(user)
         return user
 
+def get_existing_user(username: str) -> Optional[User]:
+    with SessionLocal() as db:
+        return db.query(User).filter(User.username == username).first()
+
+
 def create_subject(user_id: str, name: str) -> Subject:
     """Creates a new subject under a specific user."""
     with SessionLocal() as db:
-        subject = Subject(id=uuid.uuid4().hex, user_id=user_id, name=name)
-        db.add(subject)
+        from backend.infrastructure.persistence.subjects import new_subject
+        subject = new_subject(db, user_id, name)
         db.commit()
         db.refresh(subject)
         return subject

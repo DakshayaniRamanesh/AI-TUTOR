@@ -41,16 +41,19 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
-def _require_local_json(request: Request) -> None:
+def _require_local_origin(request: Request) -> None:
     # No CORS is enabled. Reject cross-origin browser writes and form submissions.
     origin = request.headers.get("origin")
     if origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}":
         raise HTTPException(status_code=403, detail="Cross-origin requests are not supported.")
+
+def _require_local_json(request: Request) -> None:
+    _require_local_origin(request)
     if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
         raise HTTPException(status_code=415, detail="Content-Type must be application/json.")
 
 
-def create_app(tutor_service=None) -> FastAPI:
+def create_app(tutor_service=None, workspace_service=None) -> FastAPI:
     app = FastAPI(title="Kestrel Local API", version="1.0.0", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
 
@@ -88,5 +91,9 @@ def create_app(tutor_service=None) -> FastAPI:
     if tutor_service is not None:
         from backend.api.tutor import register_tutor_route
         register_tutor_route(app, tutor_service, _require_local_json)
+
+    if workspace_service is not None:
+        from backend.api.owned_workspace import register_workspace_routes
+        register_workspace_routes(app, workspace_service, _require_local_json)
 
     return app
