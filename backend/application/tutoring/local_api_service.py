@@ -73,12 +73,12 @@ class LocalTutorService:
         context = ContextBuilder(self.repo,
             search_service=SubjectSearchService(vector_store=lexical_only, db_path=str(db_path)),
             graph_service=GraphQueryService(session_factory))
-        self.orchestrator = TutorOrchestrator(self.repo, context, provider=self.provider)
+        self.orchestrator = TutorOrchestrator(self.repo, context, provider=self.provider, strict_validation_errors=True)
         # Keep context selection and writes ordered in this one local service.
         # This does not coordinate separate API processes.
         self._requests = threading.RLock()
 
-    def _authorize(self, request):
+    def _authorize(self, request, *, require_active=True):
         if request.user_id != self.actor:
             raise TutorScopeError()
         with self.Session() as db:
@@ -97,7 +97,7 @@ class LocalTutorService:
                 subject = db.get(Subject, notebook.subject_id)
                 if subject is None or subject.user_id != self.actor:
                     raise TutorScopeError()
-            if session.status != SessionStatus.ACTIVE or attempt.status != AttemptStatus.IN_PROGRESS:
+            if require_active and (session.status != SessionStatus.ACTIVE or attempt.status != AttemptStatus.IN_PROGRESS):
                 raise TutorRevisionError()
 
     def current_snapshot(self, request):
@@ -129,6 +129,26 @@ class LocalTutorService:
                     or (request.semantic_block_id and context.active_block_id != request.semantic_block_id)):
                 raise TutorRevisionError()
 
+    def request_status(self, request):
+        # Status is deliberately not serialized behind active orchestration.
+        self._authorize(request, require_active=False)
+        self._validate_descriptor(request)
+        try:
+            receipt = self.state.read_receipt(request)
+        except ApiStateConflict:
+            raise TutorRevisionError() from None
+        if receipt is None:
+            return dict(state='NOT_RECORDED')
+        status, body, code = receipt
+        if status == 'SUCCEEDED' and body is not None:
+            return dict(state='COMPLETED', response=TutorResponse.model_validate_json(body))
+        if status == 'FAILED' and code in {'PROVIDER_NOT_CONFIGURED', 'STALE_BEFORE_EXECUTION'}:
+            return dict(state='REJECTED',
+                        error_code='CONTEXT_CONFLICT' if code == 'STALE_BEFORE_EXECUTION' else code)
+        # A failed provider response or an interrupted write does not prove that work didn't happen.
+        known_codes = {'PROVIDER_FAILED', 'TUTOR_INTERNAL_ERROR', 'CONTEXT_CONFLICT'}
+        return dict(state='UNRESOLVED', error_code=code if code in known_codes else 'REQUEST_PENDING')
+
     def process_request(self, request):
         if request.tutor_mode not in self.supported_modes:
             raise TutorInputError()
@@ -145,6 +165,7 @@ class LocalTutorService:
                 raise TutorRequestStateError(error.code) from None
             if cached is not None:
                 return TutorResponse.model_validate_json(cached)
+            started = False
             try:
                 if request.tutor_mode in {'EXPLAIN', 'ASK'} and self.provider is None:
                     raise TutorProviderError('PROVIDER_NOT_CONFIGURED')
@@ -159,11 +180,10 @@ class LocalTutorService:
                     replay = self.repo.get_step_for_request(request.attempt_id, request.request_id)
                     if revisions and request.group_revision < max(revisions) and replay is None:
                         raise TutorRevisionError()
+                started = True
                 response = self.orchestrator.process_request(request)
                 if self.provider and self.provider.error is not None:
                     raise TutorProviderError()
-                self.state.finish_request(request, response=response)
-                return response
             except Exception as error:
                 is_conflict = isinstance(error, TutorRevisionError) or (
                     isinstance(error, ValueError) and str(error).startswith((
@@ -171,7 +191,14 @@ class LocalTutorService:
                         'Stale group revision', 'Reasoning ancestry', 'Unknown reasoning attempt')))
                 code = error.code if isinstance(error, TutorProviderError) else (
                     'CONTEXT_CONFLICT' if is_conflict else 'TUTOR_INTERNAL_ERROR')
+                if is_conflict and not started:
+                    code = 'STALE_BEFORE_EXECUTION'
                 self.state.finish_request(request, error_code=code)
                 if is_conflict:
                     raise TutorRevisionError() from None
                 raise
+
+            # If receipt completion raises, do not overwrite a potentially committed success
+            # or certify failure after domain writes. The next request must read the receipt.
+            self.state.finish_request(request, response=response)
+            return response

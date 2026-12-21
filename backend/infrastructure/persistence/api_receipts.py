@@ -18,6 +18,16 @@ def normalized_request(request):
     return request.model_dump(mode='json', exclude={'created_at'})
 
 
+def snapshot_descriptor(request):
+    body = normalized_request(request)
+    return {
+        'descriptor_version': 1,
+        'canvas_context': body.get('canvas_context'),
+        'semantic_block_id': request.semantic_block_id,
+        'group_revision': request.group_revision,
+    }
+
+
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -55,11 +65,17 @@ class ApiStateRepository:
             head = db.get(ApiBoardHead, key)
             if (head.snapshot_id if head else None) != expected_snapshot_id:
                 raise ApiStateConflict()
+            if head:
+                previous = db.get(ApiBoardSnapshot, head.snapshot_id)
+                if (previous.session_id == request.session_id
+                        and previous.attempt_id == request.attempt_id
+                        and request.canvas_revision < previous.canvas_revision):
+                    raise ApiStateConflict()
             token = str(uuid.uuid4())
             snapshot = ApiBoardSnapshot(id=token, actor_id=request.user_id, notebook_id=request.notebook_id,
                 session_id=request.session_id, attempt_id=request.attempt_id, publication_id=request.request_id,
                 fingerprint=digest, canvas_revision=request.canvas_revision,
-                context_json=json.dumps(body.get('canvas_context'), sort_keys=True))
+                context_json=json.dumps(snapshot_descriptor(request), sort_keys=True))
             db.add(snapshot); db.flush()
             if head:
                 head.snapshot_id = token
@@ -89,13 +105,25 @@ class ApiStateRepository:
                         or snapshot.actor_id != request.user_id or snapshot.notebook_id != request.notebook_id
                         or snapshot.session_id != request.session_id or snapshot.attempt_id != request.attempt_id
                         or snapshot.canvas_revision != request.canvas_revision
-                        or json.loads(snapshot.context_json) != normalized_request(request).get('canvas_context')):
+                        or json.loads(snapshot.context_json or 'null') != snapshot_descriptor(request)):
                     raise ApiStateConflict()
             db.add(ApiRequestReceipt(actor_id=request.user_id, request_id=request.request_id,
                 notebook_id=request.notebook_id, attempt_id=request.attempt_id,
                 fingerprint=digest, status='PENDING'))
             db.commit()
             return None
+
+    def read_receipt(self, request):
+        """Read the matching operation without reserving or executing anything."""
+        key = (request.user_id, request.request_id)
+        with self.Session() as db:
+            receipt = db.get(ApiRequestReceipt, key)
+            if receipt is None:
+                return None
+            if (receipt.notebook_id != request.notebook_id or receipt.attempt_id != request.attempt_id
+                    or receipt.fingerprint != fingerprint(normalized_request(request))):
+                raise ApiStateConflict()
+            return receipt.status, receipt.response_json, receipt.error_code
 
     def finish_request(self, request, response=None, error_code=None):
         with self.Session() as db:

@@ -19,10 +19,11 @@ class TutorOrchestrator:
     SymPy Math Reasoning, Citations, and Voice Speech Translation.
     """
 
-    def __init__(self, repository: MemoryRepository, context_builder: ContextBuilder, provider=None):
+    def __init__(self, repository: MemoryRepository, context_builder: ContextBuilder, provider=None, *, strict_validation_errors=False):
         self.repo = repository
         self.context_builder = context_builder
         self.provider = provider
+        self.strict_validation_errors = strict_validation_errors
 
     def process_request(self, request: ContextRequest) -> TutorResponse:
         """
@@ -122,6 +123,8 @@ class TutorOrchestrator:
         if previous_step and previous_step.recognized_text:
             prev_parsed = parse_math(previous_step.recognized_text)
             validation_res = validate_transition(prev_parsed, current_parsed, step_id=previous_step.id)
+            if self.strict_validation_errors and (validation_res.explanation or "").startswith("Validation failed:"):
+                raise RuntimeError("Math validation could not complete")
             verdict = validation_res.verdict
             explanation = validation_res.explanation or "Transition validated."
 

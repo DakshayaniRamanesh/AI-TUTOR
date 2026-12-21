@@ -62,6 +62,7 @@ def test_default_database_location_preserved(tmp_path):
     # No connection is made; reading the default path does not open user data.
     env = os.environ.copy()
     env.pop("KESTREL_DATABASE_URL", None)
+    env.pop("KESTREL_DATA_ROOT", None)
     expected = str(Path.cwd() / "storage_data" / "kestrel.db")
     code = ("from backend.infrastructure.persistence.database import DB_PATH, get_db_path\n"
             f"assert DB_PATH == get_db_path() == {expected!r}\n")

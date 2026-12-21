@@ -30,7 +30,7 @@ CHECK_STEP, AUTO_CHECK and HINT use canonical services and lexical retrieval. Hi
 
 The API reserves (actor_id, request_id) durably before orchestration using a normalized full-payload fingerprint excluding top-level created_at. Identical completed requests replay the stored canonical response and original timestamp across service reconstruction. Changed text, mode, selection or snapshot conflicts. Ownership/active-context checks still precede replay.
 
-PENDING commits before domain work. Success stores the response; failure stores a safe terminal code. PENDING/FAILED requests never automatically execute again. A crash between domain commits and receipt completion can leave an unresolved operation with partial effects. This prevents automatic duplicate execution; it is not a single transaction covering domain writes/providers or an exactly-once billing guarantee. Manual reconciliation/cancellation and user-facing recovery remain pending. Never silently assign a new ID after an ambiguous failure.
+PENDING commits before domain work. Success stores the response; failure stores a safe terminal code. PENDING/FAILED requests never automatically execute again. A crash between domain commits and receipt completion can leave an unresolved operation with partial effects. This prevents automatic duplicate execution; it is not a single transaction covering domain writes/providers or an exactly-once billing guarantee. Read-only reconciliation is documented in [the recovery checkpoint](API_TUTOR_RECOVERY.md); cancellation and user-facing recovery remain pending. Never silently assign a new ID after an ambiguous failure.
 
 ## Errors
 
@@ -51,6 +51,6 @@ Exact commands/counts/logs: workspace outputs/API_CONTINUATION/STATUS.md. Tests 
 
 Executed before publication: 57 API tests passed (545 warnings, 23.54s); eight persistence/import/migration checks passed (21 warnings, 15.04s); 96 provider/service/reasoning/contract regression tests passed with two known strict expected failures (74 warnings, 23.25s). These results are local execution evidence, not GitHub CI results. Logs remain in the local workspace; no user data or environment files are included in this commit.
 
-No live provider, TCP serving, authenticated remote access, GUI/API cutover, physical device, real-data migration, deployment or Kotlin client was verified. Remaining Stage 4 gates include unresolved-request reconciliation, desktop transport, owned resource/search/graph/history APIs and durable media jobs. Known math limitations remain separate expected failures.
+No live provider, TCP serving, authenticated remote access, GUI/API cutover, physical device, real-data migration, deployment or Kotlin client was verified. Remaining Stage 4 gates include desktop transport, owned resource/search/graph/history APIs and durable media jobs. Known math limitations remain separate expected failures.
 
 Rollback this API slice as a unit. Migration is additive; downgrade deletes API snapshots/receipts. Source reversion does not roll back domain writes. No real-data migration/downgrade is authorized here.

@@ -1226,17 +1226,8 @@ class MainWindow(QMainWindow):
                 if active_id and req_id and active_id != req_id:
                     return True
 
-        if hasattr(req, "subject_id") and req.subject_id and req.subject_id != getattr(self, "current_subject_id", None):
-            return True
-        if hasattr(req, "notebook_id") and req.notebook_id and req.notebook_id != getattr(self, "_current_notebook_id", None):
-            return True
-        if hasattr(req, "attempt_id") and req.attempt_id and req.attempt_id != getattr(self, "current_attempt_id", None):
-            return True
-        if hasattr(req, "semantic_block_id") and req.semantic_block_id and hasattr(self, "scene") and hasattr(self.scene, "active_block_id") and req.semantic_block_id != getattr(self.scene, "active_block_id", None):
-            return True
-        if hasattr(req, "canvas_revision") and req.canvas_revision and hasattr(self, "scene") and hasattr(self.scene, "revision") and req.canvas_revision != self.scene.revision:
-            return True
-        return False
+        from app.workers.request_context import context_has_changed
+        return context_has_changed(self, req)
 
     def _on_auto_ai_requested(self, query: object, target_pos: QPointF, mode: str = None):
         from app.services.recognition.content_router import ContentRouter, RouteTarget

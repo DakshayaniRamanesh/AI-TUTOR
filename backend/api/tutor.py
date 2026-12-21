@@ -37,6 +37,18 @@ class LocalTutorResponse(TutorResponse):
     snapshot_id: Optional[StableId] = None
 
 
+class TutorRequestStatus(BaseModel):
+    request_id: StableId
+    snapshot_id: Optional[StableId]
+    canvas_revision: int
+    semantic_block_id: Optional[StableId]
+    group_revision: Optional[int]
+    state: Literal['NOT_RECORDED', 'COMPLETED', 'REJECTED', 'UNRESOLVED']
+    error_code: Optional[str] = None
+    response: Optional[LocalTutorResponse] = None
+    retryable: Literal[False] = False
+
+
 class TutorAPIError(BaseModel):
     code: str
     detail: str
@@ -57,7 +69,7 @@ def register_tutor_route(app, service, require_local_json):
         code = getattr(error, 'code', None)
         if isinstance(error, TutorProviderError) or (code or '').startswith('PROVIDER_'):
             return failure(503, code or 'PROVIDER_FAILED', 'The requested tutor provider operation is unavailable.', request_id)
-        if isinstance(error, TutorRevisionError) or code == 'CONTEXT_CONFLICT':
+        if isinstance(error, TutorRevisionError) or code in {'CONTEXT_CONFLICT', 'STALE_BEFORE_EXECUTION'}:
             return failure(409, 'CONTEXT_CONFLICT', 'Request conflicts with stored reasoning or revision context.', request_id)
         if code == 'REQUEST_PENDING':
             return failure(409, code, 'A prior operation is unresolved; it will not be executed again automatically.', request_id)
@@ -76,6 +88,22 @@ def register_tutor_route(app, service, require_local_json):
     def publish_snapshot(payload: SnapshotPublication):
         try:
             return service.publish_snapshot(payload, payload.expected_snapshot_id)
+        except Exception as error:
+            return error_reply(error, payload.request_id)
+
+    @app.post('/api/v1/tutor/status', response_model=TutorRequestStatus,
+        dependencies=[Depends(require_local_json)])
+    def tutor_status(payload: LocalTutorRequest):
+        try:
+            result = service.request_status(payload)
+            response = result.pop('response', None)
+            return TutorRequestStatus(
+                **result, request_id=payload.request_id, snapshot_id=payload.snapshot_id,
+                canvas_revision=payload.canvas_revision, semantic_block_id=payload.semantic_block_id,
+                group_revision=payload.group_revision,
+                response=LocalTutorResponse(**response.model_dump(), snapshot_id=payload.snapshot_id)
+                if response is not None else None,
+            )
         except Exception as error:
             return error_reply(error, payload.request_id)
 
