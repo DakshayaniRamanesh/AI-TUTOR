@@ -109,3 +109,32 @@ client and freshly migrated synthetic SQLite to create a subject and upload,
 list, download and delete a PDF. In-process ASGI covers failure fixtures.
 No live provider, indexing service, real file, or interactive visual comparison
 was used.
+
+
+## Owned lexical search checkpoint
+
+`POST /api/v1/subjects/{sid}/search` accepts JSON with `query` (1–600
+characters), optional `material_id`, `limit` (1–25, default 10) and `mode`
+(default lexical). Subject ownership and any material relationship are checked
+before retrieval. The canonical title-plus-FTS ranking is reused; the FTS
+branch verifies current chunk and material relationships and ignores stale
+index text. Results include stable chunk, material, title, page, chapter,
+section and a bounded snippet. The connection is read-only for this endpoint.
+
+Hybrid requests report the lexical result and unavailable vectors explicitly.
+Vector-only and missing lexical index return distinct operational 503 errors.
+No provider or embedding client is initialized. The desktop filename filter
+was not replaced with full-text search: it is a different existing control.
+The existing opt-in tutor still uses canonical retrieval; no new search
+screen was added.
+
+Observed: three owned search tests and 15 existing retrieval, material and
+tutor tests passed; actual loopback returned the seeded lexical chunk and
+page from migrated disposable SQLite. The synthetic index contained a stale
+row, a missing row, and foreign evidence to verify exclusion.
+
+```text
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_search.py
+python scripts/run_stage4_offline.py -q tests/integration/test_retrieval_boundaries.py tests/integration/test_material_graph_lifecycle.py tests/integration/test_a1_tutor_characterization.py
+python scripts/smoke_owned_workspace.py
+```

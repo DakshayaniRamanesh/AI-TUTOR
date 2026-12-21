@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse, Response
 
 from backend.application.owned_workspace import WorkspaceError
 from .v1 import _require_local_origin
-from shared.contracts.owned_workspace import CreateSubject, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
+from shared.contracts.owned_workspace import CreateSubject, SearchRequest, SearchResults, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
 
 
 def register_workspace_routes(app, service, require_json):
@@ -39,3 +39,10 @@ def register_workspace_routes(app, service, require_json):
 
     from .owned_resources import register_resource_routes
     register_resource_routes(app, service, require_json, call)
+
+    from backend.application.owned_search import search_workspace
+
+    @app.post('/api/v1/subjects/{subject_id}/search', response_model=SearchResults,
+              dependencies=[Depends(require_json)])
+    def search(subject_id: WorkspaceId, payload: SearchRequest):
+        return call(search_workspace, service, subject_id, payload)

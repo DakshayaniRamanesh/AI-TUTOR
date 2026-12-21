@@ -18,7 +18,7 @@ os.environ["KESTREL_API_ACTOR_ID"] = "smoke-actor"
 with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
     os.environ["KESTREL_DATA_ROOT"] = data
     from backend.api.local_workspace import create_local_workspace_app
-    from backend.infrastructure.persistence.database import User, Subject, Notebook, get_engine, get_session_factory
+    from backend.infrastructure.persistence.database import Material, SubjectChunk, User, Subject, Notebook, get_engine, get_session_factory
     from backend.infrastructure.persistence import api_state, learning
     from backend.infrastructure.persistence.repositories import MemoryRepository
     from app.workers.workspace_client import WorkspaceClient
@@ -40,6 +40,13 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                 Notebook(id="smoke-board", name="Synthetic board", subject_id="smoke-subject"),
             ])
             db.commit()
+        with session_factory.begin() as db:
+            db.add(Material(id="indexed-synthetic", subject_id="smoke-subject", filename="Index fixture.pdf",
+                            file_path="synthetic-only-not-opened", ingestion_status="READY", chunk_count=1))
+            db.flush()
+            db.add(SubjectChunk(id="indexed-chunk", subject_id="smoke-subject", material_id="indexed-synthetic",
+                                chunk_index=0, text="The synthetic sensor measures current.",
+                                document_title="Index fixture", page_number=3))
         repo = MemoryRepository(session_factory)
         session_id = repo.start_learning_session("smoke-board", "smoke-actor", "smoke-subject")
         attempt_id = repo.start_problem_attempt(session_id)
@@ -89,7 +96,10 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                 assert client.resource_content(subject["id"], resource["id"]) == paper.read_bytes()
                 client.delete_resource(subject["id"], resource["id"])
                 assert client.resources(subject["id"]) == []
-                print("Real loopback subject create and portable PDF upload/list/download/delete passed.")
+                results = client._request("POST", "subjects/smoke-subject/search", {"query": "sensor"})
+                assert results["items"][0]["chunk_id"] == "indexed-chunk"
+                assert results["items"][0]["page_number"] == 3
+                print("Real loopback subject, portable resources, and owned lexical search passed.")
             finally:
                 server.should_exit = True
                 thread.join(8)

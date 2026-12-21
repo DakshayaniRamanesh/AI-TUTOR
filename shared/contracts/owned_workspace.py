@@ -1,8 +1,8 @@
 """Portable DTOs for the opt-in actor-owned workspace API."""
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 WorkspaceId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=160)]
 SubjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
@@ -51,3 +51,31 @@ class ResourceSummary(BaseModel):
 class ResourcePage(BaseModel):
     items: list[ResourceSummary]
     next_after: str | None = None
+
+
+class SearchRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+    material_id: WorkspaceId | None = None
+    limit: int = Field(default=10, ge=1, le=25)
+    mode: Literal['lexical','hybrid','vector'] = 'lexical'
+
+
+class SearchHit(BaseModel):
+    chunk_id: WorkspaceId
+    subject_id: WorkspaceId
+    material_id: WorkspaceId
+    title: str | None
+    snippet: str
+    page_number: int | None
+    chapter: str | None
+    section: str | None
+    source: Literal['lexical','exact_title']
+    score: float
+
+
+class SearchResults(BaseModel):
+    requested_mode: Literal['lexical','hybrid','vector']
+    mode: Literal['lexical']
+    vector_available: Literal[False]
+    items: list[SearchHit]
