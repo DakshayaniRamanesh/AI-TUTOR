@@ -16,8 +16,8 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 
 | Workflow/gate | Expected existing behavior | Evidence required | Current status | Blocker or limit |
 | --- | --- | --- | --- | --- |
-| Normal desktop launch | Splash then existing home window | Native window, disposable store, no production config | Verified with real local execution | Guarded Windows process exposed the Kestrel window; the native observer found it minimized and could not capture its controls. |
-| Notebook save/reopen | Persist and reopen the same board | Interactive round trip, plus storage checks | Verified with real local execution in the offscreen Qt app | The actual desktop save and load handlers preserved the title and sticky note. Naming dialog was scripted. No native input or closed-app replay was verified. |
+| Normal desktop launch | Splash then existing home window | Native window, disposable store, no production config | Verified with real local execution | Guarded Windows process opened the real Kestrel window; native controls and screenshots were inspected after the window became available. |
+| Notebook save/reopen | Persist and reopen the same board | Interactive round trip, plus storage checks | Verified for subject notebooks with native Windows input and visual inspection | The named subject notebook reopened from Subjects with its saved stroke. A standalone canvas also showed Saved, but a visible route to reopen it was not established. No closed-app replay. |
 | Direct and opt-in tutor | Direct remains default; opt-in Check Step/Auto Check/Ask/Explain use same local scope | Canonical result and persistence checks, live loopback, desktop comparison | Verified with real local execution for loopback Check Step, Ask and Explain; other dispatch covered by tests | No native direct/opt-in side-by-side exercise. |
 | Interrupted tutor request | Resume original identity; do not reopen uncertain work | Durable status and abandonment/late-delivery checks | Verified by API/recovery regressions with controlled synthetic conditions | No interactive abandonment demonstration. |
 | Subjects/resources, search, graph, history | Owned subject and resource actions, lexical retrieval, graph reads/layout, read-only history | Real loopback against SQLite plus scoping tests | Verified with real local execution | Does not establish indexing, populated deletion or native UI parity. |
@@ -26,8 +26,21 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 | Handwriting to LaTeX | Send canvas selection to existing TeX editor and optional PDF | Real offline recognition and interactive editor state | Verified with injected executor/mock only | The current OCR agent uses Groq or Gemini. Existing recognition is unchanged and unverified; a new offline recognizer is excluded. |
 | LaTeX compilation | Preview/export PDF via owned job | Real compiler, verified content and failure, editor consumes output | Verified with real local execution of a fixed fixture | Does not approve arbitrary TeX compilation as a public or automatic executor. |
 | Media interruption and artifacts | No rerun after lost reply or uncertain execution; owner-scoped content | Replay/range on real output, controlled restart/cancel/foreign artifact tests | Verified with real local replay/byte ranges; injected process-interruption and cancellation tests | Did not kill FFmpeg or Tectonic mid-render; no interactive reconnect/cancel check. |
-| Visual parity | Preserve existing styling, layout and presentation | Current screenshots plus authoritative comparable baseline | Blocked | No approved historical captures were found in the checkout or supplied. Native capture was blocked by the minimized window; no native visual comparison was made. Offscreen Qt is not visual acceptance. |
+| Visual parity | Preserve existing styling, layout and presentation | Current screenshots plus authoritative comparable baseline | Partially verified; parity still open | Native home, canvas, subject and dark/light screenshots inspected. At 1280×800, the notebook title clipped its first characters and the dark view retained light toolbar and footer sections. No approved historical captures were available to determine regression versus existing design. |
 | Remote auth, Kotlin, release, deployment | No expansion in this checkpoint | History and diff review | Outside agreed scope | Local actor binding is not authentication. |
+
+## Native Windows walkthrough
+
+In the previously launched disposable Kestrel instance, opened New Canvas,
+drew a synthetic stroke, saved via Ctrl+S and the real naming dialog, and
+observed Saved. The bookmark icon opens Subjects rather than a global notebook
+list; the standalone notebook was not reopened through that route. Created a
+synthetic subject and its notebook, drew a different stroke, saved, navigated
+back to Subjects, and reopened with Continue notebook. The title and saved
+stroke were visible. The canvas switched to dark and back to light without
+losing the stroke. Native screenshots were viewed at 1280×800; this was a
+current-state inspection, not a comparison to a historical reference.
+No provider-dependent controls were exercised.
 
 ## Real executors and safety boundaries
 
