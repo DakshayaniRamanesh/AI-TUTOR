@@ -297,9 +297,16 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         # Never destroy a running child QThread; cancellation is cooperative.
+        from PyQt6 import sip
         from app.services.tutoring.video_gen_client import _ACTIVE_WORKERS
-        owned_video = [worker for worker in list(_ACTIVE_WORKERS)
-                       if worker.job_id.startswith("media_") and worker.isRunning()]
+        owned_video = []
+        for worker in tuple(_ACTIVE_WORKERS):
+            # Qt may delete the native thread before its queued finished callback
+            # removes the Python wrapper from the registry.
+            if sip.isdeleted(worker):
+                _ACTIVE_WORKERS.discard(worker)
+            elif worker.job_id.startswith("media_") and worker.isRunning():
+                owned_video.append(worker)
         for worker in owned_video:
             worker.stop()
         running = owned_video + [worker for worker in self.findChildren(QThread) if worker.isRunning()]

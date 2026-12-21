@@ -80,7 +80,9 @@ def test_recognition_worker_cancel_does_not_emit_a_late_result(qt_app):
 
 
 def test_close_guard_defers_destruction_of_a_running_thread(qt_app):
+    from PyQt6 import sip
     from PyQt6.QtGui import QCloseEvent
+    from app.services.tutoring.video_gen_client import ManimVideoPollWorker, _ACTIVE_WORKERS
     from app.ui.main_window import MainWindow
     entered=threading.Event();release=threading.Event();invalidated=[];retries=[]
     def process(request):
@@ -90,12 +92,16 @@ def test_close_guard_defers_destruction_of_a_running_thread(qt_app):
         SimpleNamespace(process_request=process),[])
     host=SimpleNamespace(findChildren=lambda kind:[worker],
         _clear_active_requests=lambda reason:invalidated.append(reason),close=lambda:retries.append(True))
+    retired = ManimVideoPollWorker("media_disposed_fixture", "synthetic")
+    sip.delete(retired)
+    assert retired in _ACTIVE_WORKERS
     worker.start()
     try:
         assert entered.wait(2)
         event=QCloseEvent()
         MainWindow.closeEvent(host,event)
         assert not event.isAccepted()
+        assert retired not in _ACTIVE_WORKERS
         assert worker.isInterruptionRequested()
     finally:
         release.set();assert worker.wait(3000);QTest.qWait(150)
