@@ -138,3 +138,38 @@ python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_ow
 python scripts/run_stage4_offline.py -q tests/integration/test_retrieval_boundaries.py tests/integration/test_material_graph_lifecycle.py tests/integration/test_a1_tutor_characterization.py
 python scripts/smoke_owned_workspace.py
 ```
+
+
+## Owned graph checkpoint
+
+- `GET /api/v1/subjects/{sid}/graph`: owner-checked subject snapshot (up to
+  100 nodes and 300 edges). Unlike the legacy direct read, this does not seed
+  concepts or invoke extraction when a graph is empty.
+- `GET /api/v1/graph`: global desktop view restricted to the configured
+  actor's subjects and nodes. The old shared global layout has no actor
+  ownership; it is deliberately not exposed.
+- `PUT /api/v1/subjects/{sid}/graph/layout/{node_id}`: `{request_id,x,y}`,
+  finite coordinates within ±1,000,000. Checks the node relationship, uses
+  the canonical subject layout writer, and records the absolute position and
+  idempotency receipt in one transaction. The existing layout is last-write,
+  with no graph-version conflict contract beyond request-ID mismatch.
+  No node/edge editing or global layout writes were added.
+
+Node and edge identities remain canonical. Edges cannot link excluded nodes.
+Evidence is checked against the owned material/chunk relationship; current
+chunk page and excerpt are returned. Evidence counts reflect verified rows
+(up to 12 items are displayed per entity). Opt-in subject/global canvases
+render the same graph DTO/view and subject drag events use the owned API;
+default direct mode remains unchanged. A not-built graph can legitimately be
+empty in opt-in mode.
+
+Observed: 18 graph/resource tests and six isolated graph regressions passed.
+The localhost smoke checked owned subject/global snapshots and a real subject
+drag-position write to migrated synthetic SQLite. The existing graph canvas
+dispatch was also checked offscreen, without visual comparison.
+
+```text
+python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_graph.py tests/api/test_owned_resources.py
+python scripts/run_stage4_offline.py -q tests/test_graph_contracts.py tests/test_graph_orphan_resilience.py
+python scripts/smoke_owned_workspace.py
+```

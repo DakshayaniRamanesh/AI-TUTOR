@@ -256,7 +256,7 @@ class SubjectDetailView(QWidget):
         self.overview_tab.setWidget(self.overview_content)
         
         self.graph_view = GraphCanvas()
-        self.graph_view.node_layout_changed.connect(save_node_layout_async)
+        self.graph_view.node_layout_changed.connect(self._save_graph_layout)
         self.graph_view.ask_tutor_requested.connect(self.ask_tutor_requested.emit)
         
         self.resources_tab = QWidget()
@@ -408,7 +408,8 @@ class SubjectDetailView(QWidget):
                 self._workspace_reload = True
                 return
             self._start_workspace_job(
-                lambda: (self.workspace.subject_detail(subject_id), self.workspace.resources(subject_id)),
+                lambda: (self.workspace.subject_detail(subject_id), self.workspace.resources(subject_id),
+                         self.workspace.subject_graph(subject_id)),
                 self._show_workspace_detail,
             )
             return
@@ -435,16 +436,22 @@ class SubjectDetailView(QWidget):
             self.refresh_data()
 
     def _show_workspace_detail(self, result):
-        summary, materials = result
+        summary, materials, snapshot = result
         local = get_subject_details(summary["id"], owner_id=self.workspace.actor)
         # Notebooks and videos keep their existing local workflows.
         self._show_detail(SimpleNamespace(id=summary["id"], name=summary["name"], materials=materials,
-            notebooks=local.notebooks if local else [], videos=local.videos if local else []))
+            notebooks=local.notebooks if local else [], videos=local.videos if local else []), snapshot)
+
+    def _save_graph_layout(self, node_id, scope_type, scope_id, x, y):
+        if self.workspace is None:
+            save_node_layout_async(node_id, scope_type, scope_id, x, y)
+        elif scope_type == "SUBJECT" and scope_id == self.current_subject_id:
+            self._start_workspace_job(lambda: self.workspace.save_layout(scope_id, node_id, x, y), lambda _: None)
 
     def _workspace_changed(self, result):
         self._workspace_reload = True
 
-    def _show_detail(self, subject):
+    def _show_detail(self, subject, snapshot=None):
         self._cached_subject = subject
         if not subject:
             return
@@ -510,7 +517,8 @@ class SubjectDetailView(QWidget):
 
         # Knowledge Map
         # Fetching disconnected snapshot using service boundary
-        snapshot = GraphQueryService().get_subject_snapshot(subject.id)
+        if snapshot is None:
+            snapshot = GraphQueryService().get_subject_snapshot(subject.id)
         self.graph_view.set_snapshot(snapshot)
 
         # Resources Tab

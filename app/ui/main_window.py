@@ -527,6 +527,7 @@ class MainWindow(QMainWindow):
 
         # Obsidian Knowledge Graph View Panel
         self.obsidian_graph_panel = ObsidianGraphPanel(self.main_stack)
+        self.obsidian_graph_panel.workspace = self.subjects_list_view.workspace
         self.obsidian_graph_panel.open_notebook_requested.connect(self._on_load_notebook_requested)
         self.main_stack.addWidget(self.obsidian_graph_panel) # Index 5
 

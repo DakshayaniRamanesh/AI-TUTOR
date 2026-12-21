@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse, Response
 
 from backend.application.owned_workspace import WorkspaceError
 from .v1 import _require_local_origin
-from shared.contracts.owned_workspace import CreateSubject, SearchRequest, SearchResults, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
+from shared.contracts.owned_workspace import CreateSubject, LayoutMutation, SearchRequest, SearchResults, SubjectMutation, SubjectPage, SubjectSummary, WorkspaceId
 
 
 def register_workspace_routes(app, service, require_json):
@@ -46,3 +46,22 @@ def register_workspace_routes(app, service, require_json):
               dependencies=[Depends(require_json)])
     def search(subject_id: WorkspaceId, payload: SearchRequest):
         return call(search_workspace, service, subject_id, payload)
+
+    from backend.application.owned_graph import OwnedGraph
+    from shared.contracts.graph_contracts import GraphSnapshot
+    graph = OwnedGraph(service)
+
+    @app.get('/api/v1/subjects/{subject_id}/graph', response_model=GraphSnapshot,
+             dependencies=[Depends(_require_local_origin)])
+    def subject_graph(subject_id: WorkspaceId):
+        return call(graph.subject, subject_id)
+
+    @app.get('/api/v1/graph', response_model=GraphSnapshot, dependencies=[Depends(_require_local_origin)])
+    def global_graph():
+        return call(graph.global_snapshot)
+
+    @app.put('/api/v1/subjects/{subject_id}/graph/layout/{node_id}', status_code=204,
+             dependencies=[Depends(require_json)])
+    def save_layout(subject_id: WorkspaceId, node_id: WorkspaceId, payload: LayoutMutation):
+        result = call(graph.layout, subject_id, node_id, payload)
+        return Response(status_code=204) if result is None else result

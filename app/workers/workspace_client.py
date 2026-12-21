@@ -193,3 +193,15 @@ class WorkspaceClient:
     def delete_subject(self, subject_id):
         return self._resource_mutation(['SUBJECT_DELETE',subject_id], lambda key: self._request(
             'DELETE','subjects/'+quote(subject_id,safe=''),{'request_id':key}))
+
+    def subject_graph(self, subject_id):
+        from shared.contracts.graph_contracts import GraphSnapshot
+        return GraphSnapshot.model_validate(self._request('GET','subjects/'+quote(subject_id,safe='')+'/graph'))
+
+    def global_graph(self):
+        from shared.contracts.graph_contracts import GraphSnapshot
+        return GraphSnapshot.model_validate(self._request('GET','graph'))
+
+    def save_layout(self, subject_id, node_id, x, y):
+        route = 'subjects/'+quote(subject_id,safe='')+'/graph/layout/'+quote(node_id,safe='')
+        return self._request('PUT',route,{'request_id':uuid.uuid4().hex,'x':x,'y':y})

@@ -79,3 +79,8 @@ class SearchResults(BaseModel):
     mode: Literal['lexical']
     vector_available: Literal[False]
     items: list[SearchHit]
+
+
+class LayoutMutation(SubjectMutation):
+    x: float = Field(ge=-1000000, le=1000000, allow_inf_nan=False)
+    y: float = Field(ge=-1000000, le=1000000, allow_inf_nan=False)

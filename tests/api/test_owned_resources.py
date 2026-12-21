@@ -166,15 +166,12 @@ def test_opt_in_resource_picker_pdf_viewer_and_delete_use_the_api(subjects,monke
     from PyQt6.QtWidgets import QApplication
     from app.ui.views import subject_detail_view as ui
     from app.workers.workspace_client import WorkspaceClient
-    from shared.contracts.graph_contracts import GraphSnapshot
 
     qt = QApplication.instance() or QApplication([])
     api, service, _ = subjects
     settings = {'KESTREL_API_ACTOR_ID':'actor','KESTREL_DATA_ROOT':str(service.root)}
     monkeypatch.setattr(ui, 'get_subject_details',
         lambda subject_id, owner_id=None: SimpleNamespace(notebooks=[],videos=[]) if owner_id=='actor' else None)
-    monkeypatch.setattr(ui.GraphQueryService,'get_subject_snapshot',
-        lambda self,sid:GraphSnapshot(scope='SUBJECT',scope_id=sid,revision=1,nodes=[],edges=[]))
     monkeypatch.setattr(ui.QMessageBox, 'warning', lambda *args: pytest.fail(str(args[2])))
     monkeypatch.setattr(ui.QMessageBox, 'question', lambda *_: ui.QMessageBox.StandardButton.Yes)
     source=tmp_path/'synthetic.pdf'

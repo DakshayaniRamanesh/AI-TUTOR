@@ -1,8 +1,9 @@
 from typing import List, Optional
 import json
 import logging
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
-from backend.infrastructure.persistence.database import get_session_factory, Subject, ConceptNode, ConceptEdge, GraphEvidence, GraphLayout
+from backend.infrastructure.persistence.database import get_session_factory, Subject, ConceptNode, ConceptEdge, GraphEvidence, GraphLayout, Material, SubjectChunk
 from shared.contracts.graph_contracts import GraphSnapshot, GraphNodeDTO, GraphEdgeDTO, GraphEvidenceDTO, NodeType, RelationType, GraphLayoutStateDTO
 
 logger = logging.getLogger(__name__)
@@ -24,18 +25,47 @@ class GraphQueryService:
             snippet=e.snippet, confidence=e.confidence,
         ) for e in query.all()]
 
-    def get_subject_snapshot(self, subject_id: str) -> GraphSnapshot:
+    @staticmethod
+    def _owned_evidence(session, subject_id, *, node_id=None, edge_id=None):
+        endpoint = GraphEvidence.node_id == node_id if node_id is not None else GraphEvidence.edge_id == edge_id
+        query = (session.query(GraphEvidence, SubjectChunk)
+            .outerjoin(Material, Material.id == GraphEvidence.material_id)
+            .outerjoin(SubjectChunk, SubjectChunk.id == GraphEvidence.chunk_id)
+            .filter(endpoint, GraphEvidence.subject_id == subject_id,
+                    or_(GraphEvidence.material_id.is_(None), Material.subject_id == subject_id),
+                    or_(GraphEvidence.chunk_id.is_(None),
+                        (SubjectChunk.subject_id == subject_id) &
+                        (SubjectChunk.material_id == GraphEvidence.material_id))))
+        count = query.count()
+        evidence = [GraphEvidenceDTO(id=e.id, subject_id=subject_id, material_id=e.material_id,
+            chunk_id=e.chunk_id, page_number=c.page_number if c is not None else e.page_number,
+            snippet=((c.text if c is not None else e.snippet) or '')[:500], confidence=e.confidence)
+            for e,c in query.order_by(GraphEvidence.id).limit(12)]
+        return evidence, count
+
+    def get_subject_snapshot(self, subject_id: str, *, actor_id=None) -> GraphSnapshot:
         with self.session_factory() as session:
-            subject = session.query(Subject).filter(Subject.id == subject_id).first()
+            bounded = actor_id is not None
+            subjects = session.query(Subject).filter(Subject.id == subject_id)
+            if bounded:
+                subjects = subjects.filter(Subject.user_id == actor_id)
+            subject = subjects.first()
             if not subject:
                 return GraphSnapshot(scope="SUBJECT", scope_id=subject_id, revision=1, nodes=[], edges=[])
 
-            nodes = session.query(ConceptNode).filter(ConceptNode.subject_id == subject_id).all()
-            edges = session.query(ConceptEdge).filter(ConceptEdge.subject_id == subject_id).all()
+            node_query = session.query(ConceptNode).filter(ConceptNode.subject_id == subject_id)
+            edge_query = session.query(ConceptEdge).filter(ConceptEdge.subject_id == subject_id)
+            if bounded:
+                nodes = node_query.order_by(ConceptNode.id).limit(100).all()
+                node_ids = [node.id for node in nodes]
+                edges = edge_query.filter(ConceptEdge.source_node_id.in_(node_ids),
+                    ConceptEdge.target_node_id.in_(node_ids)).order_by(ConceptEdge.id).limit(300).all()
+            else:
+                nodes, edges = node_query.all(), edge_query.all()
 
             # If the subject has no or few concept nodes, seed foundational curricular concepts
             concept_nodes = [n for n in nodes if n.node_type not in ("SUBJECT", "RESOURCE", "NOTEBOOK")]
-            if len(concept_nodes) == 0:
+            if not bounded and len(concept_nodes) == 0:
                 self._ensure_subject_concept_foundation(session, subject)
                 session.commit()
                 nodes = session.query(ConceptNode).filter(ConceptNode.subject_id == subject_id).all()
@@ -47,11 +77,13 @@ class GraphQueryService:
                 try: node_type = NodeType(n.node_type)
                 except ValueError: node_type = NodeType.CONCEPT
                 
-                evidence = self._evidence(session, node_id=n.id)
+                evidence, evidence_count = self._owned_evidence(session, subject_id, node_id=n.id) if bounded else (
+                    self._evidence(session, node_id=n.id), n.evidence_count or 0)
                 mode = n.extraction_method if n.extraction_method in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC", "OFFLINE_STRUCTURAL", "PARTIAL", "FAILED") else "OFFLINE_STRUCTURAL"
                 if mode in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC") and node_type.value not in ("SUBJECT", "RESOURCE", "NOTEBOOK"):
                     if not evidence or not any(ev.chunk_id for ev in evidence):
-                        logger.warning("Skipping invalid legacy semantic node %s (%s) lacking chunk evidence", n.id, n.display_name)
+                        if not bounded:
+                            logger.warning("Skipping invalid legacy semantic node %s (%s) lacking chunk evidence", n.id, n.display_name)
                         continue
 
                 aliases = []
@@ -67,7 +99,7 @@ class GraphQueryService:
                     node_type=node_type,
                     description=n.description,
                     aliases=aliases,
-                    evidence_counts=n.evidence_count or 0,
+                    evidence_counts=evidence_count,
                     extraction_mode=mode,
                     evidence=evidence,
                 ))
@@ -82,10 +114,12 @@ class GraphQueryService:
                 except ValueError: relation_type = RelationType.RELATED_TO
                 
                 e_mode = e.extraction_method if e.extraction_method in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC", "OFFLINE_STRUCTURAL", "PARTIAL", "FAILED") else "OFFLINE_STRUCTURAL"
-                edge_evidence = self._evidence(session, edge_id=e.id)
+                edge_evidence, evidence_count = self._owned_evidence(session, subject_id, edge_id=e.id) if bounded else (
+                    self._evidence(session, edge_id=e.id), e.evidence_count or 0)
                 if e_mode in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC") and relation_type != RelationType.PART_OF:
                     if not edge_evidence or not any(ev.chunk_id for ev in edge_evidence):
-                        logger.warning("Skipping invalid legacy semantic edge %s lacking chunk evidence", e.id)
+                        if not bounded:
+                            logger.warning("Skipping invalid legacy semantic edge %s lacking chunk evidence", e.id)
                         continue
 
                 edge_dtos.append(GraphEdgeDTO(
@@ -94,12 +128,15 @@ class GraphQueryService:
                     source_node_id=e.source_node_id,
                     target_node_id=e.target_node_id,
                     relation_type=relation_type,
-                    evidence_counts=e.evidence_count or 0,
+                    evidence_counts=evidence_count,
                     extraction_mode=e_mode,
                     evidence=edge_evidence,
                 ))
 
-            layouts = session.query(GraphLayout).filter(GraphLayout.scope_type == "SUBJECT", GraphLayout.scope_id == subject_id).all()
+            query_layout = session.query(GraphLayout).filter(GraphLayout.scope_type == "SUBJECT", GraphLayout.scope_id == subject_id)
+            if bounded:
+                query_layout = query_layout.filter(GraphLayout.node_id.in_(included_node_ids))
+            layouts = query_layout.all()
             layout_dict = {
                 l.node_id: GraphLayoutStateDTO(node_id=l.node_id, x=l.x, y=l.y, pinned=l.pinned)
                 for l in layouts
@@ -114,9 +151,14 @@ class GraphQueryService:
                 layout=layout_dict
             )
 
-    def get_global_snapshot(self) -> GraphSnapshot:
+
+    def get_global_snapshot(self, *, actor_id=None) -> GraphSnapshot:
         with self.session_factory() as session:
-            subjects = session.query(Subject).all()
+            bounded = actor_id is not None
+            scoped_subjects = session.query(Subject)
+            if bounded:
+                scoped_subjects = scoped_subjects.filter(Subject.user_id == actor_id).order_by(Subject.id).limit(GLOBAL_NODE_CAP)
+            subjects = scoped_subjects.all()
             node_dtos = []
             edge_dtos = []
             included_node_ids = set()
@@ -142,8 +184,14 @@ class GraphQueryService:
                 included_node_ids.add(subj_node_id)
 
                 # Fetch nodes and rank them
-                nodes = session.query(ConceptNode).filter(ConceptNode.subject_id == subj.id).all()
-                nodes.sort(key=rank_node, reverse=True)
+                query_nodes = session.query(ConceptNode).filter(ConceptNode.subject_id == subj.id)
+                if bounded:
+                    rank = case((ConceptNode.node_type.in_(("RESOURCE", "MODULE", "NOTEBOOK")), 1000),
+                                else_=0) + func.coalesce(ConceptNode.evidence_count, 0)
+                    nodes = query_nodes.order_by(rank.desc(), ConceptNode.id).limit(SUBJECT_NODE_CAP).all()
+                else:
+                    nodes = query_nodes.all()
+                    nodes.sort(key=rank_node, reverse=True)
                 
                 # Cap per subject
                 for n in nodes[:SUBJECT_NODE_CAP]:
@@ -158,11 +206,13 @@ class GraphQueryService:
                 try: node_type = NodeType(n.node_type)
                 except ValueError: node_type = NodeType.CONCEPT
                 
-                cand_ev = self._evidence(session, node_id=n.id)
+                cand_ev, evidence_count = self._owned_evidence(session, subj.id, node_id=n.id) if bounded else (
+                    self._evidence(session, node_id=n.id), n.evidence_count or 0)
                 cand_mode = n.extraction_method if n.extraction_method in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC", "OFFLINE_STRUCTURAL", "PARTIAL", "FAILED") else "OFFLINE_STRUCTURAL"
                 if cand_mode in ("ONLINE_STRUCTURED", "ONLINE_SEMANTIC") and node_type.value not in ("SUBJECT", "RESOURCE", "NOTEBOOK"):
                     if not cand_ev or not any(ev.chunk_id for ev in cand_ev):
-                        logger.warning("Skipping invalid legacy semantic node %s (%s) lacking chunk evidence in global snapshot", n.id, n.display_name)
+                        if not bounded:
+                            logger.warning("Skipping invalid legacy semantic node %s (%s) lacking chunk evidence in global snapshot", n.id, n.display_name)
                         continue
 
                 aliases = []
@@ -178,7 +228,7 @@ class GraphQueryService:
                     node_type=node_type,
                     description=n.description,
                     aliases=aliases,
-                    evidence_counts=n.evidence_count or 0,
+                    evidence_counts=evidence_count,
                     extraction_mode=cand_mode,
                     evidence=cand_ev,
                 ))
@@ -194,7 +244,9 @@ class GraphQueryService:
                         extraction_mode="OFFLINE_STRUCTURAL"
                     ))
 
-            layouts = session.query(GraphLayout).filter(GraphLayout.scope_type == "GLOBAL").all()
+            # The legacy global canvas does not save drag state and its table has
+            # no actor tag. Do not expose shared global positions through this API.
+            layouts = [] if bounded else session.query(GraphLayout).filter(GraphLayout.scope_type == "GLOBAL").all()
             layout_dict = {
                 l.node_id: GraphLayoutStateDTO(node_id=l.node_id, x=l.x, y=l.y, pinned=l.pinned)
                 for l in layouts
@@ -208,6 +260,7 @@ class GraphQueryService:
                 edges=edge_dtos,
                 layout=layout_dict
             )
+
 
     def get_one_hop_context(self, subject_id: str, concept_terms: List[str]) -> dict:
         """
@@ -439,4 +492,3 @@ class GraphQueryService:
                 )
                 session.add(edge)
                 session.flush()
-

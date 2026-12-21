@@ -18,7 +18,7 @@ os.environ["KESTREL_API_ACTOR_ID"] = "smoke-actor"
 with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
     os.environ["KESTREL_DATA_ROOT"] = data
     from backend.api.local_workspace import create_local_workspace_app
-    from backend.infrastructure.persistence.database import Material, SubjectChunk, User, Subject, Notebook, get_engine, get_session_factory
+    from backend.infrastructure.persistence.database import ConceptNode, Material, SubjectChunk, User, Subject, Notebook, get_engine, get_session_factory
     from backend.infrastructure.persistence import api_state, learning
     from backend.infrastructure.persistence.repositories import MemoryRepository
     from app.workers.workspace_client import WorkspaceClient
@@ -47,6 +47,9 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
             db.add(SubjectChunk(id="indexed-chunk", subject_id="smoke-subject", material_id="indexed-synthetic",
                                 chunk_index=0, text="The synthetic sensor measures current.",
                                 document_title="Index fixture", page_number=3))
+        with session_factory.begin() as db:
+            db.add(ConceptNode(id="smoke-concept", subject_id="smoke-subject", canonical_key="test",
+                               display_name="Synthetic concept", node_type="CONCEPT"))
         repo = MemoryRepository(session_factory)
         session_id = repo.start_learning_session("smoke-board", "smoke-actor", "smoke-subject")
         attempt_id = repo.start_problem_attempt(session_id)
@@ -99,7 +102,11 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                 results = client._request("POST", "subjects/smoke-subject/search", {"query": "sensor"})
                 assert results["items"][0]["chunk_id"] == "indexed-chunk"
                 assert results["items"][0]["page_number"] == 3
-                print("Real loopback subject, portable resources, and owned lexical search passed.")
+                assert client.subject_graph(subject["id"]).nodes == []
+                assert {node.subject_id for node in client.global_graph().nodes} == {"smoke-subject", subject["id"]}
+                client.save_layout("smoke-subject", "smoke-concept", 80, 90)
+                assert client.subject_graph("smoke-subject").layout["smoke-concept"].x == 80
+                print("Real loopback subjects, resources, lexical search, and graph reads/layout passed.")
             finally:
                 server.should_exit = True
                 thread.join(8)

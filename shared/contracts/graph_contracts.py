@@ -24,7 +24,7 @@ class RelationType(str, Enum):
     PRACTICED_IN = "PRACTICED_IN"
     DERIVED_FROM = "DERIVED_FROM"
 
-ExtractionMode = Literal["ONLINE_STRUCTURED", "OFFLINE_STRUCTURAL", "PARTIAL", "FAILED"]
+ExtractionMode = Literal["ONLINE_STRUCTURED", "ONLINE_SEMANTIC", "OFFLINE_STRUCTURAL", "PARTIAL", "FAILED"]
 
 class GraphEvidenceDTO(BaseModel):
     id: str
