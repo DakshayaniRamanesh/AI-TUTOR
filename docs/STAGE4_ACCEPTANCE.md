@@ -29,6 +29,77 @@ file. The guarded launcher ran the same `app/main.py` entry point without those 
 | Visual baseline | Preserve existing styling, layout and presentation in future builds | Compare matching views against the approved build below | Current Windows build accepted as the forward baseline | Native light/dark views at 1280×800 and offscreen layout checks at 900×600 were observed. Historical visual parity is not claimed. The existing mixed dark/light chrome was not redesigned. |
 | Remote auth, Kotlin, release, deployment | No expansion in this checkpoint | History and diff review | Outside agreed scope | Local actor binding is not authentication. |
 
+## Windows checkpoint: exact baseline comparison and fresh acceptance rerun
+
+On 2026-12-21 the Windows native comparison ran from independent clean
+worktrees: approved baseline `6ea2bdf2df9d82fd61754ed4c023ffd307b421ce`
+and candidate `4a441ca7c04047b289f6f7ba87bacc078ababf7b`. Their application
+trees were byte-identical; the candidate started with an acceptance-doc-only
+diff. Each ran the actual guarded Windows entry point in direct mode with a
+separate disposable database and fixture root. No existing user notebook or
+provider credentials were opened. The observed native window size was 1280×800
+on the same desktop; Windows scaling was not independently measured.
+
+| Matching native screen | Light and dark comparison |
+| --- | --- |
+| Home and empty Subjects | Same visible composition and navigation. Both already show mixed dark/light chrome and a stale empty-state style after toggling theme. |
+| Populated Standalone list | Both show the saved long Greek/Tamil test title in light mode. A live switch to dark leaves a light row with poor title contrast in both builds. |
+| Reopened canvas | Both reopened the locally saved highlighter stroke. Title starts at the beginning rather than the tail; the narrow editable control clips the long title visually, but the full stored value is preserved. |
+
+This was a visual comparison, not a byte-for-byte screenshot diff; timestamps,
+cursor position, and the manually drawn stroke vary. The shared dark-mode
+contrast defects predate the checkpoint and are not redesigns or regressions
+introduced by it. The separate cold-restart Qt geometry check uses both themes
+and widths (1280×800 and 900×600). Both builds reopened the same notebook ID
+and saved note in a fresh process. At 900×600 the title shrank to 72 px; no
+visible toolbar control crossed the right edge at either size in either theme.
+Do not substitute these offscreen frames for the native comparison.
+
+The candidate also ran natively with the guarded test-only
+`--owned-loopback` flag. It uses the existing factories, a migrated disposable
+actor/database, and exact ephemeral localhost listeners; defaults are unchanged.
+The native workspace accepted a new synthetic subject, listed its valid PDF as
+`STORED` / not indexed, rejected a malformed PDF without adding a row, and
+removed the valid row after confirmation. The native Knowledge Map opened before
+a concept was seeded. After creating and reopening a subject notebook, deleting
+its subject returned “This subject has dependent records and was not deleted.”
+Loopback and automated tests separately exercised resource byte retrieval,
+indexed lexical lookup, position writes and read-only learning history. This
+does not claim native seeded graph drag/reopen, all resource open/missing/foreign
+cases, or every subject deletion case.
+
+Native direct Ask displayed `Answer: 4` for `2+2`. Opt-in native Ask displayed
+its guidance card and wrote one receipt in the disposable database. Native
+`/abandon-tutor` displayed “There is no pending local tutor operation.” That
+proves command routing, not recovery of a live pending request. Real localhost
+service smoke passed Check Step, Ask, Explain and the test separately checks
+only Check Step wrote a reasoning row; native Check Step, Auto Check, Explain
+and live pending abandonment are not yet signed off.
+
+Final no-provider rerun: API/editor/LaTeX parser **169 passed**;
+reasoning/contracts **70 passed, 2 existing strict xfails**; full integration
+suite **92 passed**. The isolated graph contracts/orphan suite passed **6**;
+the isolated material-graph lifecycle suite passed **3** (also counted in
+integration).
+On its first run integration passed all assertions but Windows held the
+synthetic embedded Qdrant SQLite handle open during cleanup; the test runner
+now closes only its cached disposable client and the clean rerun exited 0.
+All three localhost smokes passed. A separate real fixture smoke encoded and
+decoded a 58,059-byte H.264 MP4 (320×180, 24 fps, 2 seconds, no audio) and
+compiled a 4,394-byte one-page PDF with verified text. The existing Qt
+playback, LaTeX preview and export widgets consumed the files offscreen.
+Invalid TeX failed and a lost PDF submission reply recovered the same job
+without recompiling. Native media cancellation, stale-result presentation,
+and reconnect were not signed off by this run. No generation capability,
+provider call, or user-data migration was added or performed.
+
+**Exit remains open.** Uploaded-file indexing, restrictive deletion,
+read-only graph generation behavior, uncertain tutor operations, and the
+absence of a LaTeX restore screen are five separate decisions awaiting owner
+disposition; they are not counted as passed functionality. New offline lesson,
+handwriting recognition and Markdown generation were already explicitly
+deferred; the original provider paths remain untouched and unverified.
+
 ## Native Windows walkthrough
 
 In the previously launched disposable Kestrel instance, opened New Canvas,

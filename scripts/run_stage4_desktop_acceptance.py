@@ -135,7 +135,11 @@ def launch(mode, restart_root=None, *, reopen=False):
     real_connect = socket.socket.connect
     stdlib_socket = (Path(sysconfig.get_path("stdlib")) / "socket.py").resolve()
 
+    loopbacks = set()
+
     def guard(sock, address):
+        if isinstance(address, tuple) and address in loopbacks:
+            return real_connect(sock, address)
         caller = sys._getframe(1)
         if (caller.f_code.co_name == "_fallback_socketpair"
                 and Path(caller.f_code.co_filename).resolve() == stdlib_socket
@@ -190,6 +194,7 @@ def launch(mode, restart_root=None, *, reopen=False):
         cfg.set_main_option("sqlalchemy.url", db.replace("%", "%%"))
         command.upgrade(cfg, "head")
         print(f"stage4 fixture mode={mode} root={tmp}", flush=True)
+        servers = []
         previous_cwd = Path.cwd()
         os.chdir(root)
         try:
@@ -198,9 +203,49 @@ def launch(mode, restart_root=None, *, reopen=False):
                 # Qdrant SQLite file open across Windows temporary-directory cleanup.
                 os.environ.update(QT_QPA_PLATFORM="offscreen", QDRANT_URL=":memory:")
                 _install_notebook_smoke(restart_root, reopen=reopen)
+            if mode == "owned-loopback":
+                import threading
+                import time
+                import uvicorn
+                from app.storage.database_ops import get_or_create_user
+                from backend.api.local_tutor import create_local_tutor_app
+                from backend.api.local_workspace import create_local_workspace_app
+                from pypdf import PdfWriter
+
+                user = get_or_create_user("student_01")
+                os.environ.update(KESTREL_API_ACTOR_ID=user.id,
+                                  KESTREL_TUTOR_TRANSPORT="local-api",
+                                  KESTREL_WORKSPACE_TRANSPORT="local-api")
+                writer = PdfWriter()
+                writer.add_blank_page(width=72, height=72)
+                writer.write(str(root / "Synthetic acceptance.pdf"))
+                (root / "Synthetic malformed.pdf").write_bytes(b"not a PDF")
+                for name, factory in (("TUTOR", create_local_tutor_app),
+                                      ("WORKSPACE", create_local_workspace_app)):
+                    listener = socket.socket()
+                    listener.bind(("127.0.0.1", 0))
+                    listener.listen(20)
+                    address = listener.getsockname()
+                    loopbacks.add(address)
+                    os.environ[f"KESTREL_{name}_API_PORT"] = str(address[1])
+                    server = uvicorn.Server(uvicorn.Config(
+                        factory(), host=address[0], port=address[1], proxy_headers=False))
+                    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+                    servers.append((server, thread, listener))
+                    thread.start()
+                    for _ in range(100):
+                        if server.started or not thread.is_alive():
+                            break
+                        time.sleep(0.05)
+                    if not server.started:
+                        raise RuntimeError(f"The synthetic {name} service did not start.")
             # Calling the real entry point exercises the splash, bootstrap and MainWindow.
             runpy.run_path(str(repo / "app" / "main.py"), run_name="__main__")
         finally:
+            for server, thread, listener in reversed(servers):
+                server.should_exit = True
+                thread.join(8)
+                listener.close()
             crash_log = root / "crash.log"
             if crash_log.is_file():
                 print(crash_log.read_text(encoding="utf-8"), file=sys.stderr, flush=True)
@@ -233,6 +278,7 @@ if __name__ == "__main__":
     tests = parser.add_mutually_exclusive_group()
     tests.add_argument("--notebook-smoke", action="store_true", help="Offscreen notebook save/reopen test.")
     tests.add_argument("--cold-restart-smoke", action="store_true", help="Save and reopen in fresh processes.")
+    tests.add_argument("--owned-loopback", action="store_true", help="Native UI with synthetic tutor/workspace APIs.")
     tests.add_argument("--restart-pass", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.cold_restart_smoke:
@@ -248,4 +294,5 @@ if __name__ == "__main__":
             parser.error("Restart passes require the parent-created disposable fixture.")
         launch("notebook-smoke", root, reopen=stage == "reopen")
     else:
-        launch("notebook-smoke" if args.notebook_smoke else "direct")
+        launch("owned-loopback" if args.owned_loopback else
+               "notebook-smoke" if args.notebook_smoke else "direct")

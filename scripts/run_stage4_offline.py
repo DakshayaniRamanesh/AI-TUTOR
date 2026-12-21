@@ -34,4 +34,14 @@ import pytest
 with tempfile.TemporaryDirectory(prefix='kestrel-stage4-') as data:
     os.environ['KESTREL_DATA_ROOT'] = data
     os.environ['KESTREL_DATABASE_URL'] = 'sqlite:///' + (Path(data) / 'isolated.db').as_posix()
-    raise SystemExit(pytest.main(sys.argv[1:]))
+    try:
+        result = pytest.main(sys.argv[1:])
+    finally:
+        # Tests may leave the shared embedded vector store cached. Release its
+        # SQLite handle before Windows removes this runner's disposable root.
+        vectors = sys.modules.get('backend.infrastructure.retrieval.subject_vector_store')
+        if vectors is not None:
+            client = vectors._LOCAL_PERSISTENT_CLIENTS.pop(str(Path(data) / 'qdrant'), None)
+            if client is not None:
+                client.close()
+    raise SystemExit(result)
