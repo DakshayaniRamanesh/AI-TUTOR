@@ -87,7 +87,7 @@ class LocalTutorTransport:
 
     @staticmethod
     def _response(data, original):
-        if any(data.get(key) != original.get(key) for key in (*_IDENTITY_FIELDS, 'snapshot_id')):
+        if any(data.get(key) != original.get(key) for key in (*_IDENTITY_FIELDS, 'snapshot_id', 'tutor_mode')):
             raise TutorTransportError('The local tutor returned a different request context.')
         try:
             return TutorResponse.model_validate({key: value for key, value in data.items() if key != 'snapshot_id'})
@@ -151,12 +151,12 @@ class LocalTutorTransport:
                 'request_id', 'snapshot_id', 'canvas_revision', 'semantic_block_id', 'group_revision',
             )):
                 raise TutorTransportError('Could not verify abandonment. The original journal is unchanged.')
-            if result['state'] == 'COMPLETED' and isinstance(result.get('response'), dict):
+            if result.get('state') == 'COMPLETED' and isinstance(result.get('response'), dict):
                 self._response(result['response'], original)
                 text = 'The earlier operation had already completed. No work was cancelled or repeated.'
-            elif result['state'] == 'ABANDONED' and result.get('abandonment') == 'BEFORE_EXECUTION':
+            elif result.get('state') == 'ABANDONED' and result.get('abandonment') == 'BEFORE_EXECUTION':
                 text = 'Abandoned before tutor work began. You can start a different request.'
-            elif result['state'] == 'ABANDONED' and result.get('abandonment') == 'OUTCOME_UNCERTAIN':
+            elif result.get('state') == 'ABANDONED' and result.get('abandonment') == 'OUTCOME_UNCERTAIN':
                 text = ('The result was abandoned, not cancelled. Earlier work may have occurred. '
                         'Use a different attempt for new work.')
             else:
@@ -176,8 +176,8 @@ class LocalTutorTransport:
     def _process_locked(self, request, port, path):
         body = request.model_dump(mode='json', exclude={'created_at'})
         mode = body.get('tutor_mode')
-        if mode not in {'CHECK_STEP', 'AUTO_CHECK'}:
-            raise TutorTransportError('Only Check Step and Auto Check are enabled for the local tutor API.')
+        if mode not in {'CHECK_STEP', 'AUTO_CHECK', 'ASK', 'EXPLAIN'}:
+            raise TutorTransportError('This tutor action is not enabled for the local API.')
         if path.exists():
             if mode == 'AUTO_CHECK':
                 raise TutorTransportError('Use Check Step to review the earlier local tutor operation.')
@@ -219,10 +219,16 @@ class LocalTutorTransport:
                 raise
         # The next press polls the original operation. Never fall back to a local
         # write or submit a new ID automatically after an ambiguous outcome.
-        raise TutorTransportError('The local tutor outcome is unresolved. Use Check Step to check its status.')
+        raise TutorTransportError('The local tutor outcome is unresolved. Check Step can check status; /abandon-tutor requests abandonment.')
 
 
 def select_step_processor(direct, mode, settings):
     if mode in {'CHECK_STEP', 'AUTO_CHECK'} and settings.get('KESTREL_TUTOR_TRANSPORT') == 'local-api':
+        return LocalTutorTransport(settings)
+    return direct
+
+
+def select_guidance_processor(direct, mode, settings):
+    if mode in {'ASK', 'EXPLAIN'} and settings.get('KESTREL_TUTOR_TRANSPORT') == 'local-api':
         return LocalTutorTransport(settings)
     return direct

@@ -126,6 +126,7 @@ def test_injected_provider_success_is_cached_with_citations(fixture,mode):
         first = api.post('/api/v1/tutor',json=body)
         assert first.status_code == 200,first.text
         assert first.json()['feedback_text'] == 'Use the uploaded rule [1].'
+        assert first.json()['verdict'] is None
         assert first.json()['citations'][0]['chunk_id'] == 'chunk'
         assert api.post('/api/v1/tutor',json=body).json() == first.json()
     assert provider.calls == 1

@@ -62,3 +62,5 @@ without an injected provider. Do not switch the action until this difference
 is handled and the existing bubble, citations and cancellation paths pass
 synthetic tests. No desktop Hint action was found in the inspected dispatch.
 Then proceed to owned resources/search/graph/history and durable media in order.
+
+The later [Ask/Explain and recovery checkpoint](API_DESKTOP_GUIDANCE.md) supersedes the pending guidance work described above.

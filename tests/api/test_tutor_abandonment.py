@@ -59,6 +59,18 @@ def test_guarded_interruption_retains_write_and_quarantines_attempt(fixture, mon
         assert db.query(ReasoningStep).count() == 1
 
 
+    different_attempt = restarted.repo.start_problem_attempt(body['session_id'])
+    with TestClient(create_app(tutor_service=restarted), base_url='http://127.0.0.1') as api:
+        same_intent = {**body, 'attempt_id':different_attempt, 'request_id':'copied-to-new-attempt'}
+        result = api.post(TUTOR, json=same_intent)
+        assert result.status_code == 409 and result.json()['code'] == 'REQUEST_ABANDONED'
+        distinct = {**same_intent, 'user_query':'y=10', 'canvas_context':None, 'request_id':'different-attempt-work'}
+        assert api.post(TUTOR, json=distinct).status_code == 200
+    with factory() as db:
+        assert db.query(ReasoningStep).count() == 2
+        assert db.query(ReasoningStep).filter_by(attempt_id=body['attempt_id']).count() == 1
+
+
 def test_legacy_pending_cannot_be_declared_stopped(fixture):
     client, service, factory, body, path, _ = fixture
     service.state.begin_request(LocalTutorRequest.model_validate(body), False)

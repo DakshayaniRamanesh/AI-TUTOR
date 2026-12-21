@@ -19,11 +19,13 @@ class TutorOrchestrator:
     SymPy Math Reasoning, Citations, and Voice Speech Translation.
     """
 
-    def __init__(self, repository: MemoryRepository, context_builder: ContextBuilder, provider=None, *, strict_validation_errors=False):
+    def __init__(self, repository: MemoryRepository, context_builder: ContextBuilder, provider=None, *,
+                 strict_validation_errors=False, allow_implicit_provider=True):
         self.repo = repository
         self.context_builder = context_builder
         self.provider = provider
         self.strict_validation_errors = strict_validation_errors
+        self.allow_implicit_provider = allow_implicit_provider
 
     def process_request(self, request: ContextRequest) -> TutorResponse:
         """
@@ -210,7 +212,7 @@ class TutorOrchestrator:
         source_mode = "OFFLINE_LOCAL"
 
         if bundle.retrieved_evidence:
-            source_mode = "HYBRID_RAG"
+            answer = None
             evidence_text = "\n\n".join(
                 f"[{index}] {ev.document_title or 'Subject material'}"
                 f"{f', page {ev.page_number}' if ev.page_number else ''}: {ev.snippet}"
@@ -218,22 +220,28 @@ class TutorOrchestrator:
             )
             try:
                 provider = self.provider
-                if provider is None:
+                if provider is None and self.allow_implicit_provider:
                     from backend.infrastructure.providers.ai_client import ai_client
                     provider = ai_client
-                answer = provider.generate_content(
-                    f"Student question: {current_text}\n\nEvidence:\n{evidence_text}\n\n"
-                    "Explain clearly and step-by-step using only the evidence. Reference sources as [1], [2]. "
-                    "If the evidence is insufficient, say exactly what is missing.",
-                    system_instruction="You are Kestrel, a concise Socratic tutor grounded in the learner's subject materials.",
-                    temperature=0.0,
-                ).strip()
-                if answer:
-                    feedback_lines.append(answer)
+                if provider is not None:
+                    answer = provider.generate_content(
+                        f"Student question: {current_text}\n\nEvidence:\n{evidence_text}\n\n"
+                        "Explain clearly and step-by-step using only the evidence. Reference sources as [1], [2]. "
+                        "If the evidence is insufficient, say exactly what is missing.",
+                        system_instruction="You are Kestrel, a concise Socratic tutor grounded in the learner's subject materials.",
+                        temperature=0.0,
+                    ).strip()
             except Exception:
+                # The explicit API observes injected provider errors outside this
+                # shared policy and returns an operational failure, not this text.
+                answer = None
+            if answer:
+                source_mode = "HYBRID_RAG"
+                feedback_lines.append(answer)
+            else:
                 best_ev = bundle.retrieved_evidence[0]
                 feedback_lines.append(
-                    f"Based on {best_ev.document_title or 'Subject Notes'}: {best_ev.snippet[:500]}"
+                    f"Offline excerpt from {best_ev.document_title or 'Subject Notes'}: {best_ev.snippet[:500]}"
                 )
         else:
             # Fallback to local mathematical analysis or general explanation
@@ -262,7 +270,7 @@ class TutorOrchestrator:
             canvas_revision=request.canvas_revision,
             semantic_block_id=request.semantic_block_id,
             tutor_mode=mode,
-            verdict=ValidationVerdict.VALID if bundle.retrieved_evidence else None,
+            verdict=None,  # A retrieved citation does not validate a math transition.
             feedback_text="\n".join(feedback_lines),
             socratic_hints=["Would you like a step-by-step example?", "Can you apply this rule to your equation?"],
             severity=FeedbackSeverity.INFO,

@@ -128,12 +128,16 @@ def test_known_preexecution_rejections_are_distinct(fixture, monkeypatch):
     client, service, factory, body, path, _ = fixture
     payload = {**body, 'tutor_mode': 'ASK'}
     monkeypatch.setattr(service.orchestrator, 'process_request', forbid_execution)
+    # A durable negative receipt from the previous provider-required policy.
+    service.state.begin_request(LocalTutorRequest.model_validate(payload), False)
+    service.state.finish_request(LocalTutorRequest.model_validate(payload), error_code='PROVIDER_NOT_CONFIGURED')
     assert client.post(TUTOR, json=payload).status_code == 503
     status = client.post(STATUS, json=payload).json()
     assert status['state'] == 'REJECTED' and status['error_code'] == 'PROVIDER_NOT_CONFIGURED'
 
 
-def test_provider_timeout_is_unresolved_and_redacted(fixture):
+@pytest.mark.parametrize('mode', ['ASK', 'EXPLAIN'])
+def test_provider_timeout_is_unresolved_and_redacted(fixture, mode):
     client, old, factory, body, path, _ = fixture
     add_evidence(factory)
 
@@ -146,7 +150,7 @@ def test_provider_timeout_is_unresolved_and_redacted(fixture):
 
     provider = TimeoutProvider()
     service = LocalTutorService(factory, 'actor', path, provider=provider, require_snapshot=False)
-    payload = {**body, 'tutor_mode': 'ASK', 'user_query': 'Synthetic algebra'}
+    payload = {**body, 'tutor_mode': mode, 'user_query': 'Synthetic algebra'}
     with TestClient(create_app(tutor_service=service), base_url='http://127.0.0.1') as api:
         assert api.post(TUTOR, json=payload).status_code == 503
         response = api.post(STATUS, json=payload)

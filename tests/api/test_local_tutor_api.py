@@ -130,7 +130,12 @@ def test_malformed_math_is_unknown_but_invalid_transport_is_not(fixture):
 def test_provider_modes_are_not_silently_enabled(fixture, mode):
     client, service, factory, payload, path, other = fixture
     response = client.post('/api/v1/tutor', json={**payload,'tutor_mode':mode})
-    assert response.status_code == (422 if mode == 'SUMMARIZE' else 503)
+    if mode == 'SUMMARIZE':
+        assert response.status_code == 422
+    else:
+        assert response.status_code == 200
+        assert response.json()['source_mode'] == 'OFFLINE_LOCAL'
+        assert response.json()['verdict'] is None
 
 
 def test_hint_does_not_append_a_reasoning_step(fixture):

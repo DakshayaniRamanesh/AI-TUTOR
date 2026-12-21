@@ -1,4 +1,5 @@
-"""Synthetic desktop Check Step smoke through migrated SQLite and real Uvicorn."""
+"""Synthetic desktop tutor transport smoke through migrated SQLite and real Uvicorn."""
+import gc
 import os
 from pathlib import Path
 import socket
@@ -59,7 +60,11 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                     return real_connect(sock, address)
                 raise AssertionError("Test connection is outside the synthetic loopback server")
 
+            def deny_connect_ex(*args):
+                raise AssertionError("Unexpected alternate network connection in the smoke test")
+
             socket.socket.connect = guarded_connect
+            socket.socket.connect_ex = deny_connect_ex
             server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, proxy_headers=False, log_level="warning"))
             thread = threading.Thread(target=lambda: server.run(sockets=[listener]), daemon=True)
             thread.start()
@@ -80,10 +85,25 @@ with tempfile.TemporaryDirectory(prefix="kestrel-loopback-smoke-") as data:
                 with session_factory() as db:
                     assert db.query(learning.ReasoningStep).count() == 1
                 assert not list(Path(data).glob("desktop-tutor-pending-*.json"))
-                print("Loopback Uvicorn desktop Check Step smoke passed; one synthetic reasoning step.")
+                for mode in ("ASK", "EXPLAIN"):
+                    guidance = request.model_copy(update={
+                        "request_id": "smoke-" + mode.lower(),
+                        "tutor_mode": mode,
+                    })
+                    answer = LocalTutorTransport(settings).process_request(guidance)
+                    assert answer.request_id == guidance.request_id
+                    assert answer.tutor_mode.value == mode and answer.source_mode == "OFFLINE_LOCAL"
+                    assert answer.verdict is None and answer.spoken_text
+                with session_factory() as db:
+                    assert db.query(learning.ReasoningStep).count() == 1
+                assert not list(Path(data).glob("desktop-tutor-pending-*.json"))
+                print("Loopback Uvicorn Check Step, Ask and Explain passed; only Check Step wrote reasoning.")
             finally:
                 server.should_exit = True
                 thread.join(8)
                 assert not thread.is_alive()
     finally:
         engine.dispose()
+        # sqlite3 context managers finish transactions; collect any released
+        # lexical-reader handles before Windows removes the disposable DB.
+        gc.collect()

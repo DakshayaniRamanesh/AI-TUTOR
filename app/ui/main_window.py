@@ -2501,13 +2501,19 @@ class MainWindow(QMainWindow):
             if hasattr(self, '_set_sidebar_active_button'):
                 self._set_sidebar_active_button("ref")
 
+    def _discard_tutor_bubble(self, bubble):
+        try:
+            if bubble.scene() == self.scene:
+                self.scene.removeItem(bubble)
+        except RuntimeError:
+            # The prior notebook scene may already have destroyed the item.
+            pass
+
     def _on_stem_question_asked(self, question: str, target_pos=None, mode: str = None):
         if not question or not str(question).strip():
             return
         q = str(question).strip()
         if q == '/abandon-tutor':
-            import os
-            import uuid
             from types import SimpleNamespace
             from app.workers.local_tutor_transport import LocalTutorTransport
             from app.workers.tutor_worker import TutorAskWorker
@@ -2524,21 +2530,20 @@ class MainWindow(QMainWindow):
                 attempt_id=getattr(self, 'current_attempt_id', None),
                 canvas_revision=getattr(self.scene, 'revision', None), tutor_mode='ASK',
             )
-            from .items.answer_bubble import AnswerBubble
             recovery = AnswerBubble(title='Tutor recovery', full_text='Checking the earlier operation…')
             recovery.setPos(self.view.mapToScene(self.view.viewport().rect().center()))
             self.scene.addItem(recovery)
             self._register_active_request('tutor_recovery', request)
             worker = TutorAskWorker(request, SimpleNamespace(
                 process_request=LocalTutorTransport(os.environ).abandon_pending), parent=self)
-            def show_result(message, error=False):
+            def show_result(message):
                 if not self._is_request_stale('tutor_recovery', worker.request):
                     recovery.update_solution('Tutor recovery', message)
-                elif recovery.scene() == self.scene:
-                    self.scene.removeItem(recovery)
+                else:
+                    self._discard_tutor_bubble(recovery)
                 self._complete_active_request('tutor_recovery', worker.request.request_id)
             worker.finished.connect(lambda result: show_result(result.feedback_text))
-            worker.error.connect(lambda error: show_result(error, True))
+            worker.error.connect(show_result)
             worker.completed.connect(lambda: self._solver_workers.remove(worker) if worker in self._solver_workers else None)
             self._solver_workers.append(worker)
             worker.start()
@@ -2634,12 +2639,17 @@ class MainWindow(QMainWindow):
 
         # 3. Grounded Tutor Orchestrator with Subject RAG and Real Citations
         if self.current_subject_id or any(k in q.lower() for k in ["explain", "tutorial", "notes", "why", "what", "how", "step"]):
-            import uuid
             from shared.contracts.context import ContextRequest
             from shared.contracts.tutoring import TutorMode
 
             tutor_m = TutorMode.EXPLAIN if "explain" in q.lower() else TutorMode.ASK
+            from app.workers.local_tutor_transport import select_guidance_processor
+
+            processor = select_guidance_processor(self.tutor_orchestrator, tutor_m, os.environ)
+            using_api = processor is not self.tutor_orchestrator
             req = ContextRequest(
+                user_id=getattr(self, 'current_user_id', None) if using_api else None,
+                canvas_revision=getattr(self.scene, 'revision', None) if using_api else None,
                 request_id=str(uuid.uuid4()),
                 subject_id=self.current_subject_id,
                 notebook_id=getattr(self, "_current_notebook_id", None),
@@ -2659,7 +2669,7 @@ class MainWindow(QMainWindow):
 
             from app.workers.tutor_worker import TutorAskWorker
 
-            ask_worker = TutorAskWorker(req, self.tutor_orchestrator, parent=self)
+            ask_worker = TutorAskWorker(req, processor, parent=self)
 
             def _on_ask_finished(response):
                 if ask_worker in self._solver_workers:
@@ -2667,8 +2677,7 @@ class MainWindow(QMainWindow):
 
                 if self._is_request_stale("ask", ask_worker.request):
                     print("[TutorAskWorker] Discarding stale result.")
-                    if bubble.scene() == self.scene:
-                        self.scene.removeItem(bubble)
+                    self._discard_tutor_bubble(bubble)
                     self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
                     return
 
@@ -2683,10 +2692,14 @@ class MainWindow(QMainWindow):
                 })
 
             def _on_ask_error(err):
+                stale = self._is_request_stale("ask", ask_worker.request)
                 if ask_worker in self._solver_workers:
                     self._solver_workers.remove(ask_worker)
                 self._complete_active_request("ask", getattr(ask_worker.request, "request_id", None))
-                bubble.update_solution(q, f"Could not complete tutoring inquiry: {err}")
+                if not stale:
+                    bubble.update_solution(q, f"Could not complete tutoring inquiry: {err}")
+                else:
+                    self._discard_tutor_bubble(bubble)
 
             ask_worker.completed.connect(lambda: self._solver_workers.remove(ask_worker) if ask_worker in self._solver_workers else None)
             ask_worker.finished.connect(_on_ask_finished)

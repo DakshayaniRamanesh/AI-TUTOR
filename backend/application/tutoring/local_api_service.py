@@ -76,7 +76,8 @@ class LocalTutorService:
         context = ContextBuilder(self.repo,
             search_service=SubjectSearchService(vector_store=lexical_only, db_path=str(db_path)),
             graph_service=GraphQueryService(session_factory))
-        self.orchestrator = TutorOrchestrator(self.repo, context, provider=self.provider, strict_validation_errors=True)
+        self.orchestrator = TutorOrchestrator(self.repo, context, provider=self.provider,
+            strict_validation_errors=True, allow_implicit_provider=False)
         # Keep context selection and writes ordered in this one local service.
         # This does not coordinate separate API processes.
         self._requests = threading.RLock()
@@ -195,8 +196,6 @@ class LocalTutorService:
                 return TutorResponse.model_validate_json(cached)
             started = False
             try:
-                if request.tutor_mode in {'EXPLAIN', 'ASK'} and self.provider is None:
-                    raise TutorProviderError('PROVIDER_NOT_CONFIGURED')
                 if self.provider:
                     self.provider.error = None
                 if request.semantic_block_id:

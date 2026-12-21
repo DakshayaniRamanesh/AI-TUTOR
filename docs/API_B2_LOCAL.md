@@ -1,10 +1,10 @@
 # B2 local tutor API checkpoint
 
-Base: rashad2 `19acb1e2fabd48658464a8e266ffd2566f131299`. This checkpoint is maintained on `rashad2`; the temporary implementation branch has been retired. Stage 4 is not complete. Desktop transport/design remain unchanged.
+Base: rashad2 `19acb1e2fabd48658464a8e266ffd2566f131299`. This checkpoint is maintained on `rashad2`; the temporary implementation branch has been retired. Stage 4 is not complete. The desktop design remains unchanged; see the guidance and transport checkpoints below.
 
 ## Composition
 
-The default `backend.api.v1:create_app` stays stateless. The opt-in `backend.api.local_tutor:create_local_tutor_app` requires existing KESTREL_DATA_ROOT, KESTREL_API_ACTOR_ID and SQLite database under that root. A pre-imported engine with a different path is refused. No automatic migrations, seed data, live vector client or live provider. Startup checks the three API tables from additive migration `a2b3c4d5e6f7` exist. Migrations were tested only on temporary synthetic stores and copied synthetic older stores.
+The default `backend.api.v1:create_app` stays stateless. The opt-in `backend.api.local_tutor:create_local_tutor_app` requires existing KESTREL_DATA_ROOT, KESTREL_API_ACTOR_ID and SQLite database under that root. A pre-imported engine with a different path is refused. No automatic migrations, seed data, live vector client or live provider. Startup checks the API tables and tutor abandonment columns through additive migration `b3c4d5e6f7a8`. Migrations were tested only on temporary synthetic stores and copied synthetic older stores.
 
 Developer launch example after explicit disposable fixture preparation:
 
@@ -26,11 +26,11 @@ Snapshots bind server-accepted actor/notebook/session/attempt, canvas_revision a
 
 ## Modes and receipts
 
-CHECK_STEP, AUTO_CHECK and HINT use canonical services and lexical retrieval. Hints do not append reasoning steps. EXPLAIN and ASK require an injected provider; default composition returns 503 PROVIDER_NOT_CONFIGURED. SUMMARIZE/other unsupported modes return 422. Providers were tested only with deterministic doubles. When no matching evidence exists, canonical local explanation behavior is preserved; injection does not imply every request calls a provider.
+CHECK_STEP, AUTO_CHECK and HINT use canonical services and lexical retrieval. Hints do not append reasoning steps. EXPLAIN and ASK return offline guidance by default; an explicitly injected provider is optional. SUMMARIZE/other unsupported modes return 422. Providers were tested only with deterministic doubles. When no matching evidence exists, canonical local explanation behavior is preserved; injection does not imply every request calls a provider.
 
 The API reserves (actor_id, request_id) durably before orchestration using a normalized full-payload fingerprint excluding top-level created_at. Identical completed requests replay the stored canonical response and original timestamp across service reconstruction. Changed text, mode, selection or snapshot conflicts. Ownership/active-context checks still precede replay.
 
-PENDING commits before domain work. Success stores the response; failure stores a safe terminal code. PENDING/FAILED requests never automatically execute again. A crash between domain commits and receipt completion can leave an unresolved operation with partial effects. This prevents automatic duplicate execution; it is not a single transaction covering domain writes/providers or an exactly-once billing guarantee. Read-only reconciliation is documented in [the recovery checkpoint](API_TUTOR_RECOVERY.md); cancellation and user-facing recovery remain pending. Never silently assign a new ID after an ambiguous failure.
+New requests reserve QUEUED then claim RUNNING before domain work (PENDING is legacy). Success stores the response; failure stores a safe terminal code. PENDING/FAILED requests never automatically execute again. A crash between domain commits and receipt completion can leave an unresolved operation with partial effects. This prevents automatic duplicate execution; it is not a single transaction covering domain writes/providers or an exactly-once billing guarantee. Read-only status and explicit abandonment are documented in [the recovery checkpoint](API_TUTOR_RECOVERY.md). No command cancels active provider work. Never silently assign a new ID after an ambiguous failure.
 
 ## Errors
 
@@ -56,3 +56,5 @@ No live provider, TCP serving, authenticated remote access, GUI/API cutover, phy
 Rollback this API slice as a unit. Migration is additive; downgrade deletes API snapshots/receipts. Source reversion does not roll back domain writes. No real-data migration/downgrade is authorized here.
 
 See [the opt-in desktop Check Step pilot](API_DESKTOP_CHECK_STEP.md) for the first transport checkpoint.
+
+See [desktop Ask/Explain and recovery](API_DESKTOP_GUIDANCE.md) for the current transport behavior.
