@@ -26,8 +26,9 @@ class LatexRecompileWorker(QThread):
     compilation_finished = pyqtSignal(bool, str) # success, output_path_or_error
 
     def __init__(self, latex_code: str, target_pdf_path: str, parent=None, *, actor=None, context=None,
-                 restore_scope=None):
+                 restore_scope=None, media_alias=None):
         super().__init__(parent)
+        self.media_alias = media_alias
         self.latex_code = latex_code
         self.target_pdf_path = target_pdf_path
         self.actor, self.context = actor, context
@@ -37,6 +38,8 @@ class LatexRecompileWorker(QThread):
         try:
             from app.services.reasoning.latex_client import compile_custom_latex_pdf
             restore_options = {"restore_scope": self.restore_scope} if self.restore_scope is not None else {}
+            if self.media_alias:
+                restore_options["media_alias"] = self.media_alias
             success, msg_or_path = compile_custom_latex_pdf(
                 self.latex_code, self.target_pdf_path, media_actor=self.actor,
                 media_context=self.context, cancelled=self.isInterruptionRequested, **restore_options,
@@ -46,9 +49,25 @@ class LatexRecompileWorker(QThread):
             self.compilation_finished.emit(False, str(e))
 
 
+class LatexCancelWorker(QThread):
+    result = pyqtSignal(str, str)
+
+    def __init__(self, actor, notebook, alias, parent=None):
+        super().__init__(parent)
+        self.actor, self.notebook, self.alias = actor, notebook, alias
+
+    def run(self):
+        from app.workers.media_client import MediaClient, MediaClientError
+        try:
+            self.result.emit(MediaClient(self.actor).cancel(self.alias, (self.notebook,)), "")
+        except (OSError, MediaClientError):
+            self.result.emit("", "Could not confirm cancellation. The original job is still tracked.")
+
+
 class LatexEditorWidget(QWidget):
     close_requested = pyqtSignal()
     pdf_compiled = pyqtSignal(str) # Emits compiled pdf_file_path
+    preview_invalidated = pyqtSignal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -60,6 +79,7 @@ class LatexEditorWidget(QWidget):
         self.total_pages = 1
         self._recompile_worker = None
         self._export_worker = None
+        self._cancel_worker = None
         self.media_context = lambda: (None, {})
         self.prepare_recovery = lambda: None
         self.persist_draft = lambda source: None
@@ -118,6 +138,10 @@ class LatexEditorWidget(QWidget):
 
         h_layout.addWidget(self.btn_copy)
         h_layout.addWidget(self.btn_recompile)
+        self.btn_cancel_compile = QPushButton("Cancel compilation", self.header)
+        self.btn_cancel_compile.clicked.connect(self._cancel_owned_compilation)
+        self.btn_cancel_compile.hide()
+        h_layout.addWidget(self.btn_cancel_compile)
         h_layout.addWidget(self.btn_export)
         h_layout.addWidget(self.btn_close)
 
@@ -267,6 +291,13 @@ class LatexEditorWidget(QWidget):
         source = self.editor.toPlainText()
         if source != self._initial_code:
             self.is_dirty = True
+            from app.workers.media_client import enabled
+            if enabled() and self.pdf_file_path:
+                self.pdf_doc.close()
+                self.pdf_file_path = ""
+                self.pdf_stack.setCurrentIndex(0)
+                self.lbl_ph_text.setText("Source changed. Recompile to preview this draft.")
+                self.preview_invalidated.emit()
         self.persist_draft(source)
 
     def load_pdf(self, file_path: str) -> bool:
@@ -312,7 +343,7 @@ class LatexEditorWidget(QWidget):
         if self._recompile_worker and self._recompile_worker.isRunning():
             self._recompile_worker.wait(100)
 
-        from app.workers.media_client import MediaClientError, enabled
+        from app.workers.media_client import MediaClientError, enabled, owned_request_id
         if enabled():
             import uuid
             target_path = os.path.join(temp_dir, f"{safe_name}_{uuid.uuid4().hex}_preview.pdf")
@@ -324,8 +355,10 @@ class LatexEditorWidget(QWidget):
                 return
             edit_epoch = self.edit_epoch
             worker = LatexRecompileWorker(code, target_path, parent=self, actor=actor, context=context,
-                                          restore_scope=restore_scope)
+                                          restore_scope=restore_scope, media_alias=owned_request_id())
             self._recompile_worker = worker
+            self.btn_cancel_compile.setEnabled(True)
+            self.btn_cancel_compile.show()
 
             def finished(success, result):
                 if self._recompile_worker is not worker:
@@ -351,9 +384,37 @@ class LatexEditorWidget(QWidget):
             if worker is not None and worker.isRunning():
                 worker.requestInterruption()
 
+    def _cancel_owned_compilation(self):
+        compile_worker = self._recompile_worker
+        if not compile_worker or not compile_worker.media_alias or self._cancel_worker is not None:
+            return
+        actor, context = self.media_context()
+        if (actor, context) != (compile_worker.actor, compile_worker.context):
+            return
+        worker = LatexCancelWorker(actor, context.get("notebook_id"), compile_worker.media_alias, self)
+        self._cancel_worker = worker
+        self.btn_cancel_compile.setEnabled(False)
+
+        def show_state(state, error):
+            if self._recompile_worker is not compile_worker or self.media_context() != (actor, context):
+                return
+            from app.workers.media_client import STATES, TERMINAL
+            self.lbl_ph_text.setText(error or TERMINAL.get(state, STATES.get(state, ("Checking job", 0))[0]))
+            self.btn_cancel_compile.setEnabled(bool(error))
+
+        def clear():
+            if self._cancel_worker is worker:
+                self._cancel_worker = None
+
+        worker.result.connect(show_state)
+        worker.finished.connect(clear)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
     def _clear_recompile(self, worker):
         if self._recompile_worker is worker:
             self._recompile_worker = None
+            self.btn_cancel_compile.hide()
 
     def _on_recompilation_finished(self, success: bool, msg_or_path: str):
         self.btn_recompile.setEnabled(True)
@@ -362,6 +423,7 @@ class LatexEditorWidget(QWidget):
 
         if success and os.path.exists(msg_or_path):
             self.is_dirty = False
+            self._initial_code = self.get_latex_code()
             self.load_pdf(msg_or_path)
             self.pdf_compiled.emit(msg_or_path)
             # Subtle indicator on button
@@ -370,6 +432,10 @@ class LatexEditorWidget(QWidget):
             QTimer.singleShot(1500, lambda: self.btn_recompile.setText("Recompile"))
         else:
             self.lbl_ph_text.setText(f"Compilation notice:\n{msg_or_path[:200]}")
+            from app.workers.media_client import TERMINAL
+            if msg_or_path == TERMINAL["CANCELLED"]:
+                self.pdf_stack.setCurrentIndex(0)
+                return
             QMessageBox.warning(
                 self, "Compilation Notice",
                 f"LaTeX compilation encountered an issue:\n\n{msg_or_path[:400]}"

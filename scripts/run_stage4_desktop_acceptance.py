@@ -139,7 +139,7 @@ def _install_fixed_recognition():
     vision_recognizer.VisionRecognizer = FixedRecognizer
 
 
-def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False):
+def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False, media_port=None):
     import faulthandler
     faulthandler.enable()
     repo = Path(__file__).resolve().parents[1]
@@ -267,6 +267,10 @@ def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False):
                         time.sleep(0.05)
                     if not server.started:
                         raise RuntimeError(f"The synthetic {name} service did not start.")
+            if media_port is not None:
+                loopbacks.add(("127.0.0.1", media_port))
+                os.environ.update(KESTREL_MEDIA_TRANSPORT="local-api",
+                                  KESTREL_MEDIA_API_PORT=str(media_port))
             if fixed_recognition:
                 _install_fixed_recognition()
             # Calling the real entry point exercises the splash, bootstrap and MainWindow.
@@ -312,7 +316,24 @@ if __name__ == "__main__":
     tests.add_argument("--restart-pass", nargs=3, help=argparse.SUPPRESS)
     parser.add_argument("--fixed-recognition", action="store_true",
                         help="Use fixed recognition for the native manual/automatic tutor dispatch only.")
+    parser.add_argument("--native-media-fixture", nargs=3, metavar=("ROOT", "MARKER", "PORT"),
+                        help="Reopen a marked disposable owned fixture with its separate localhost compiler.")
     args = parser.parse_args()
+    media_root, media_port = None, None
+    if args.native_media_fixture:
+        supplied, marker, supplied_port = args.native_media_fixture
+        media_root = Path(supplied).resolve()
+        try:
+            media_port = int(supplied_port)
+        except ValueError:
+            parser.error("Use the owned fixture's verified localhost port.")
+        if (not args.owned_loopback or Path(supplied) != media_root
+                or media_root.parent != Path(tempfile.gettempdir()).resolve()
+                or not media_root.name.startswith("kestrel-media-native-")
+                or not (media_root / "acceptance-marker").is_file()
+                or (media_root / "acceptance-marker").read_text() != marker
+                or not 1024 <= media_port <= 65535):
+            parser.error("Use a marked disposable native-media fixture with --owned-loopback.")
     if args.fixed_recognition and (args.notebook_smoke or args.cold_restart_smoke or args.restart_pass):
         parser.error("Fixed recognition is for a native interactive fixture.")
     if args.cold_restart_smoke:
@@ -329,4 +350,5 @@ if __name__ == "__main__":
         launch("notebook-smoke", root, reopen=stage == "reopen")
     else:
         launch("owned-loopback" if args.owned_loopback else
-               "notebook-smoke" if args.notebook_smoke else "direct", fixed_recognition=args.fixed_recognition)
+               "notebook-smoke" if args.notebook_smoke else "direct", media_root,
+               fixed_recognition=args.fixed_recognition, media_port=media_port)

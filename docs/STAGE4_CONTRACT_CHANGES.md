@@ -114,3 +114,23 @@ Authoritative fixture: `tests/api/test_tutor_abandonment.py`. Original
 independent source commit `bda5949d36171cd8c02dcaf6989d318156f88b78`;
 the integrated checkpoint also checks subject quarantine and native
 dispatch. Existing Ask, Explain and reasoning contracts remain unchanged.
+
+## LaTeX/compile restart and explicit cancellation
+
+Public media submission and artifact contracts are unchanged. The scoped
+journal tables are desktop implementation details, not a Kotlin dependency.
+A restarted client should recover its original request/job identity from
+its own durable journal and check the existing GET status/request routes;
+it must never issue a replacement POST merely because it restarted. Missing,
+completed, failed, cancelled, uncertain and acknowledged outcomes remain
+distinct. Match actor/endpoint, notebook and draft/board revision before
+applying a result. The existing `POST /api/v1/media/jobs/{job_id}/cancel`
+route returns verified job status; `CANCEL_REQUESTED` is not confirmation
+of cancellation. Explicit compile cancellation uses the original journal
+alias and does not guess a job ID or fall back to another target. Closing a
+window detaches the client and is not a remote cancellation.
+
+Verified behavior is represented by `tests/api/test_latex_restart.py`, with
+the original independent source `2a1dfa27762ac9d6e5bceff6ea8744d68d418861`.
+Native compiler/cancel evidence uses the guarded synthetic launch scripts.
+No new provider, renderer, OCR or generation contract was enabled.

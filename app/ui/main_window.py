@@ -397,6 +397,7 @@ class MainWindow(QMainWindow):
         self.latex_editor_widget.hide()
         self.latex_editor_widget.close_requested.connect(self._close_latex_editor_tab)
         self.latex_editor_widget.pdf_compiled.connect(self._on_pdf_compiled)
+        self.latex_editor_widget.preview_invalidated.connect(self._invalidate_compiled_pdf)
         self.last_compiled_pdf_path = None
 
         # Scene and View
@@ -3166,7 +3167,15 @@ class MainWindow(QMainWindow):
         elif widget == self.pdf_viewer_widget:
             self._close_pdf_split_screen()
 
+    def _invalidate_compiled_pdf(self):
+        self.last_compiled_pdf_path = None
+        if hasattr(self, 'btn_view_pdf'):
+            self.btn_view_pdf.setVisible(False)
+
     def _on_pdf_compiled(self, pdf_path: str):
+        from app.workers.media_client import enabled
+        if enabled():
+            self.ask_bar.input_field.setPlaceholderText("Ask Kestrel a question or paste a link...")
         self.last_compiled_pdf_path = pdf_path
         if hasattr(self, 'btn_view_pdf'):
             self.btn_view_pdf.setVisible(True)

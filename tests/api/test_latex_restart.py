@@ -188,3 +188,59 @@ def test_export_stages_pdf_and_refuses_to_overwrite_after_user_edit(monkeypatch,
     assert editor.get_latex_code() == "newer draft"
     editor.close()
     app.processEvents()
+
+def test_cancel_only_posts_for_the_verified_original_job(tmp_path):
+    c = client(tmp_path)
+    alias, row = compile_intent(c)
+    calls = []
+
+    def request(method, path, *args, **kwargs):
+        calls.append((method, path))
+        if method == "POST":
+            assert args == ("{}",)
+        return status(row, "RUNNING" if method == "GET" else "CANCEL_REQUESTED")
+
+    c._request = request
+    with pytest.raises(MediaClientError, match="does not belong"):
+        c.cancel(alias, ("foreign-board",))
+    assert not calls
+    assert c.cancel(alias, (BOARD,)) == "CANCEL_REQUESTED"
+    assert calls == [("GET", "/requests/" + row["id"]), ("POST", "/jobs/" + "a" * 32 + "/cancel")]
+    assert c._read(alias)["job_id"] == "a" * 32
+
+
+def test_cancel_never_creates_job_when_submission_is_unconfirmed(tmp_path):
+    c = client(tmp_path)
+    alias, row = compile_intent(c)
+    calls = []
+
+    def request(method, path, *args, **kwargs):
+        calls.append((method, path))
+        raise MediaClientError("No record", 404)
+
+    c._request = request
+    with pytest.raises(MediaClientError, match="No record"):
+        c.cancel(alias, (BOARD,))
+    assert calls == [("GET", "/requests/" + row["id"])]
+    assert c._read(alias)["job_id"] is None
+
+def test_owned_edit_invalidates_an_already_displayed_preview(tmp_path, monkeypatch):
+    from pypdf import PdfWriter
+    from PyQt6.QtWidgets import QApplication
+    from app.ui.widgets.latex_editor_widget import LatexEditorWidget
+
+    monkeypatch.setenv("KESTREL_MEDIA_TRANSPORT", "local-api")
+    qt = QApplication.instance() or QApplication([])
+    pdf = tmp_path / 'shown.pdf'
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(str(pdf))
+    editor = LatexEditorWidget()
+    editor.set_latex_code("original")
+    assert editor.load_pdf(str(pdf)) and editor.pdf_stack.currentIndex() == 1
+    events = []
+    editor.preview_invalidated.connect(lambda: events.append(True))
+    editor.editor.setPlainText("different draft")
+    assert not editor.pdf_file_path and editor.pdf_stack.currentIndex() == 0 and events == [True]
+    assert "Recompile" in editor.lbl_ph_text.text()
+    editor.close()

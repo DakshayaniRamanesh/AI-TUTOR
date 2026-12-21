@@ -1,10 +1,78 @@
 # Kestrel Stage 4 acceptance
 
-**Exit decision: still open.** New offline lesson, handwriting-recognition, and
-Markdown generation capabilities were explicitly excluded on 2026-12-21.
-Do not add or replace models, remove existing provider-dependent paths, or
-count injected generation as feature verification: it verifies transport only.
-This decision does not waive interactive desktop or visual acceptance.
+**Exit decision: the managed local workflows passed; full Stage 4 remains
+open for legacy indexed resources whose artifacts or vector provenance cannot
+be verified.** New offline lesson, handwriting recognition and Markdown
+generation were explicitly excluded. Existing provider paths were not
+replaced or exercised. Injected generation verifies transport only.
+
+| Required area | Current result |
+| --- | --- |
+| Owned PDF indexing | Real parser and FTS verified with stable material/chunk/page citations, repeat, and interrupted writes; native Index verified. Image/scanned OCR remains explicitly excluded. |
+| Missing graph structure | Explicit, evidence-backed PDF structure and containment persisted; graph reads stay read-only. Native graph drag saved pinned coordinates and reopened. No fabricated semantic/prerequisite links. |
+| Populated subject and indexed-resource deletion | Native populated-subject quarantine and managed indexed-PDF deletion passed. Restore is tied to the exact deletion receipt. Unmanaged indexed resources with unverified vector or path provenance remain protected. |
+| Uncertain tutor recovery | Native Check Step and Auto Check passed in direct and opt-in transport using fixed recognition. Native continuation preserves the original receipt and history. Old PENDING without execution evidence stays quarantined under the documented conservative policy. |
+| LaTeX/compile restoration | Native process restart recovered a real compiled PDF without a replacement submission. Native cancel reached CANCELLED; subsequent reopen preserved that draft, and newer edits cleared the old preview. |
+
+Final guarded Windows regression commands and observed results:
+
+```powershell
+python -B scripts/run_stage4_offline.py -q --disable-warnings --tb=short --confcutdir=tests/api tests/api app/tests/test_theme_and_latex_editor.py backend/tests/test_latex_parser.py
+python -B scripts/run_stage4_offline.py -q --disable-warnings --tb=short tests/integration
+python -B scripts/run_stage4_offline.py -q --disable-warnings --tb=short --confcutdir=tests/reasoning tests/reasoning tests/contracts
+python -B scripts/run_stage4_offline.py -q --disable-warnings --tb=short tests/test_graph_contracts.py tests/test_graph_orphan_resilience.py
+```
+
+Observed: 195 API/editor/parser, 92 integration, 70 reasoning/contracts and
+6 isolated graph passes. The two existing strict expected failures remain:
+false numeric equations can compare equal, and simplification may drop domain
+exclusions. The final tutor, owned workspace and owned media localhost smoke
+scripts all exited 0. The real fixed FFmpeg/Tectonic `--widgets` smoke and
+`--cold-restart-smoke` also exited 0: H.264 58,059 bytes, decoded 320×180 at
+24 fps for 2 s, no audio; PDF 4,394 bytes, one page and expected text.
+The integrated rerun reopened an actual notebook in a fresh Qt process and
+found no toolbar controls crossing at 1280×800 or 900×600. The geometry
+smoke is offscreen, not native evidence.
+
+Fresh 1280×800 native visual comparison on the same Windows desktop:
+exact baseline `6ea2bdf2df9d82fd61754ed4c023ffd307b421ce` and final candidate
+showed the same light/dark canvas, toolbar and existing mixed-theme chrome.
+The recovered editor is an intentional extra tab, not a redesign. Its
+existing split editor/vector preview was checked in both themes, including
+clearance of a compiled preview and toolbar shortcut when the draft changed.
+Historic baseline comparison below additionally covers Home, Subjects and
+the populated Standalone list. No claim of pixel equality, independent
+Windows scaling measurement, or provider-dependent media generation.
+
+Actionable legacy handoff: map a copied, synthetic representative of the
+legacy material's file ownership and index lineage, implement an explicit
+recoverable policy for those proven stores, and exercise its interruption
+and retry path. Never follow legacy paths blindly or initialize providers
+to infer cleanup. The legacy tutor proof requirement is separate and cannot
+be inferred from elapsed time or an absent partial result.
+
+## Native media restart and cancellation checkpoint
+
+The owned desktop journals only jobs with a provable actor, endpoint,
+saved board and draft identity. A fresh process can reattach to the original
+job automatically when its notebook is reopened, without a POST, recompilation,
+or overwriting an old export destination. Newer edits clear the prior owned
+preview and cannot receive an earlier result. Legacy entries without persisted
+revision/draft proof can use existing explicit same-intent reconciliation but
+are never guessed or automatically applied.
+
+Guarded Windows native exercised the actual LaTeX source editor, a separate
+localhost-only compiler, and the unchanged preview widgets: the original
+job was accepted and still waiting when the first client exited before it
+received a result. Real cached Tectonic compiled a 4,394-byte, one-page PDF.
+A freshly launched desktop reopened the same board and displayed the
+original source and real PDF text via GET of the same job/artifact; the server
+log showed one submission and one actual compiler invocation. A separate
+native job was cancelled through the editor while it was held at the
+synthetic before-compiler gate. The server confirmed cancellation, the native
+editor displayed it, and no second compiler invocation was made. Both cases
+used only fixed reviewed TeX, no credentials, no paid services, and no live
+handwriting or lesson/Markdown generation.
 
 ## Tutor continuation and native dispatch checkpoint
 

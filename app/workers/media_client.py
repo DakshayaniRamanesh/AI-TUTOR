@@ -203,6 +203,24 @@ class MediaClient:
             raise MediaClientError("The media service returned mismatched request details.")
         return response
 
+    def cancel(self, alias, context):
+        """Ask the original owned job to stop, never a replacement or another scope."""
+        try:
+            record = self._read(alias)
+            envelope = json.loads(record["envelope"])
+            if envelope["payload"].get("notebook_id") != context[0]:
+                raise MediaClientError("The media request does not belong to this board.")
+            job = record["job_id"]
+            status = self._request("GET", "/jobs/" + job if job else "/requests/" + record["id"])
+            status = self._verify(status, envelope, job)
+            if status["state"] not in {"QUEUED", "CLAIMED", "RUNNING"}:
+                return status["state"]
+            job = status["job_id"]
+            self._remember(record["id"], job)
+            return self._verify(self._request("POST", "/jobs/" + job + "/cancel", "{}"), envelope, job)["state"]
+        except (sqlite3.Error, TypeError, ValueError, KeyError):
+            raise MediaClientError("The original media job could not be identified safely.") from None
+
     def run(self, alias, kind=None, payload=None, *, stopped=lambda: False,
             pause, progress=lambda *_: None, context=None, restore_scope=None, observe_only=False):
         """Any repeat uses the same id and target; no fallback or automatic replacement."""

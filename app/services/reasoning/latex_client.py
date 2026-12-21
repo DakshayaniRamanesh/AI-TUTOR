@@ -69,7 +69,8 @@ def request_latex_generation(request: LatexGenerationRequest) -> tuple[str, bool
 
 
 def compile_custom_latex_pdf(latex_code: str, target_path: str, *, media_actor=None,
-                             media_context=None, cancelled=lambda: False, restore_scope=None) -> tuple[bool, str]:
+                             media_context=None, cancelled=lambda: False, restore_scope=None,
+                             media_alias=None) -> tuple[bool, str]:
     """
     Submits raw LaTeX code to compiler (via HTTP or in-process Tectonic binary), and saves result to target_path.
     """
@@ -80,7 +81,7 @@ def compile_custom_latex_pdf(latex_code: str, target_path: str, *, media_actor=N
             client = MediaClient(media_actor)
             payload = {"latex_code": latex_code, **(media_context or {})}
             restore_options = {"restore_scope": restore_scope} if restore_scope is not None else {}
-            result = client.run(owned_request_id(), "compilation", payload, stopped=cancelled,
+            result = client.run(media_alias or owned_request_id(), "compilation", payload, stopped=cancelled,
                                 pause=time.sleep, **restore_options)
             if not result or cancelled():
                 return False, "Stopped waiting for the original compilation job."

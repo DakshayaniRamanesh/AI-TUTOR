@@ -69,7 +69,7 @@ def create_notebook(name: str, subject_id: Optional[str] = None, override_id: st
     """
     with SessionLocal() as db:
         if subject_id is not None and db.query(Subject.id).filter(
-                Subject.id == subject_id, Subject.archived_at.is_(None)).first() is None:
+                Subject.id == subject_id, Subject.archived_at.is_not(None)).first() is not None:
             raise ValueError("This subject is not available.")
         nb_id = override_id or uuid.uuid4().hex
         notebook = Notebook(id=nb_id, name=name, subject_id=subject_id)
@@ -99,7 +99,7 @@ def save_desktop_notebook(notebook_id, name, items, subject_id, *, create=False)
 
     with SessionLocal.begin() as db:
         if subject_id is not None and db.query(Subject.id).filter(
-                Subject.id == subject_id, Subject.archived_at.is_(None)).first() is None:
+                Subject.id == subject_id, Subject.archived_at.is_not(None)).first() is not None:
             raise ValueError("This subject is not available.")
         notebook = db.get(Notebook, notebook_id)
         if notebook is None:
