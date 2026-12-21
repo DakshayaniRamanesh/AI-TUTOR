@@ -1306,9 +1306,9 @@ class MainWindow(QMainWindow):
             )
             
         import os
-        from app.workers.local_tutor_transport import select_check_step_processor
+        from app.workers.local_tutor_transport import select_step_processor
 
-        processor = select_check_step_processor(self.tutor_orchestrator, req_mode, os.environ)
+        processor = select_step_processor(self.tutor_orchestrator, req_mode, os.environ)
         context_req = ContextRequest(
             request_id=str(uuid.uuid4()),
             user_id=getattr(self, "current_user_id", None) if processor is not self.tutor_orchestrator else None,

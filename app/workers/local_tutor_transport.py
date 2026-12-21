@@ -1,4 +1,4 @@
-"""Opt-in desktop CHECK_STEP transport to the trusted local tutor API."""
+"""Opt-in desktop step-check transport to the trusted local tutor API."""
 from contextlib import contextmanager
 import hashlib
 import http.client
@@ -133,9 +133,12 @@ class LocalTutorTransport:
 
     def _process_locked(self, request, port, path):
         body = request.model_dump(mode='json', exclude={'created_at'})
-        if body.get('tutor_mode') != 'CHECK_STEP':
-            raise TutorTransportError('Only Check Step is enabled for the local tutor API.')
+        mode = body.get('tutor_mode')
+        if mode not in {'CHECK_STEP', 'AUTO_CHECK'}:
+            raise TutorTransportError('Only Check Step and Auto Check are enabled for the local tutor API.')
         if path.exists():
+            if mode == 'AUTO_CHECK':
+                raise TutorTransportError('Use Check Step to review the earlier local tutor operation.')
             return self._poll(port, path, body)
 
         status, head = self._call(port, 'boards/snapshots/current', body)
@@ -175,7 +178,7 @@ class LocalTutorTransport:
         raise TutorTransportError('The local tutor outcome is unresolved. Use Check Step to check its status.')
 
 
-def select_check_step_processor(direct, mode, settings):
-    if mode == 'CHECK_STEP' and settings.get('KESTREL_TUTOR_TRANSPORT') == 'local-api':
+def select_step_processor(direct, mode, settings):
+    if mode in {'CHECK_STEP', 'AUTO_CHECK'} and settings.get('KESTREL_TUTOR_TRANSPORT') == 'local-api':
         return LocalTutorTransport(settings)
     return direct

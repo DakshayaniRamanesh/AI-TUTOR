@@ -5,7 +5,7 @@ from threading import Event, get_ident
 import pytest
 
 from app.workers.local_tutor_transport import (
-    LocalTutorTransport, TutorTransportError, select_check_step_processor,
+    LocalTutorTransport, TutorTransportError, select_step_processor,
 )
 from backend.infrastructure.persistence.learning import ReasoningStep
 from shared.contracts.context import ContextRequest
@@ -30,10 +30,10 @@ def adapter(client, service, path, calls):
 
 def test_flag_disabled_and_other_actions_keep_direct_path(fixture):
     _, direct, _, _, path, _ = fixture
-    assert select_check_step_processor(direct, 'CHECK_STEP', {}) is direct
-    assert select_check_step_processor(direct, 'AUTO_CHECK', settings(path)) is direct
-    assert select_check_step_processor(direct, 'ASK', settings(path)) is direct
-    assert isinstance(select_check_step_processor(direct, 'CHECK_STEP', settings(path)), LocalTutorTransport)
+    assert select_step_processor(direct, 'CHECK_STEP', {}) is direct
+    assert isinstance(select_step_processor(direct, 'AUTO_CHECK', settings(path)), LocalTutorTransport)
+    assert select_step_processor(direct, 'ASK', settings(path)) is direct
+    assert isinstance(select_step_processor(direct, 'CHECK_STEP', settings(path)), LocalTutorTransport)
 
 
 def test_worker_transport_preserves_verdict_anchors_and_request_identity(fixture):
@@ -176,5 +176,45 @@ def test_actual_qt_worker_runs_http_adapter_off_ui_thread_and_cancels_presentati
         QTest.qWait(50)
     assert results == [] and finished == [True]
     assert calls and all(thread != ui_thread for _, _, thread in calls)
+    with factory() as db:
+        assert db.query(ReasoningStep).count() == 1
+
+
+
+def test_auto_check_uses_the_api_and_keeps_its_canonical_response_mode(fixture):
+    client, service, factory, payload, path, _ = fixture
+    calls = []
+    transport, _ = adapter(client, service, path, calls)
+    auto = ContextRequest.model_validate({**payload, 'tutor_mode': 'AUTO_CHECK'})
+    response = transport.process_request(auto)
+    assert response.tutor_mode.value == 'AUTO_CHECK'
+    assert response.verdict.value == 'UNKNOWN'
+    assert response.anchors[0].item_ids == ['ink-1']
+    assert calls[-1][:2] == ('/api/v1/tutor', auto.request_id)
+
+
+def test_automatic_ink_event_cannot_poll_or_replace_an_ambiguous_manual_write(fixture):
+    client, service, factory, payload, path, _ = fixture
+    calls = []
+    transport, post = adapter(client, service, path, calls)
+
+    def lost(port, route, body):
+        result = post(port, route, body)
+        if route.endswith('/tutor'):
+            assert result[0] == 200
+            raise TimeoutError()
+        return result
+
+    transport.post = lost
+    original = ContextRequest.model_validate(payload)
+    with pytest.raises(TutorTransportError, match='unresolved'):
+        transport.process_request(original)
+    restarted = LocalTutorTransport(settings(path), post)
+    before = list(calls)
+    auto = original.model_copy(update={'tutor_mode': 'AUTO_CHECK', 'request_id': 'auto-later'})
+    with pytest.raises(TutorTransportError, match='Use Check Step'):
+        restarted.process_request(auto)
+    assert calls == before
+    assert len(list(path.parent.glob('desktop-tutor-pending-*.json'))) == 1
     with factory() as db:
         assert db.query(ReasoningStep).count() == 1

@@ -1,7 +1,7 @@
-# Stage 4 checkpoint: desktop Check Step pilot
+# Stage 4 checkpoint: desktop Check Step and Auto Check pilot
 
 Area 1 is on `rashad2` at `18f6e3ed31c0dd60b1ed5ec706864191fe8a1600`.
-This second checkpoint exercises one existing desktop action, not all of
+These transport checkpoints exercise two existing step-check actions, not all of
 Stage 4. No changes to fonts, layouts, controls, or reasoning policy.
 
 ## Opt in (Windows PowerShell, disposable data only)
@@ -15,11 +15,9 @@ $env:KESTREL_TUTOR_TRANSPORT = 'local-api'
 $env:KESTREL_TUTOR_API_PORT = '8765'
 ```
 
-Use the existing Check Step worker path with an owned notebook and an active
+Use the existing Check Step or Auto Check worker path with an owned notebook and an active
 learning session/attempt. If the switch is omitted, the direct path is used
-exactly as before; no HTTP exchange or journal is created. The existing
-Auto Check, Hint, Ask/Explain, visual Feather and media paths are not migrated
-by this pilot. Stop the desktop and leave the switch unset to disable the pilot,
+exactly as before; no HTTP exchange or journal is created. Hint, Ask/Explain, visual Feather, OCR and media are not migrated by this pilot. Stop the desktop and leave the switch unset to disable the pilot,
 but reconcile any outstanding operation first. Do not attempt to bypass a
 pending operation by changing the switch, deleting the journal, or starting a
 replacement request.
@@ -38,6 +36,8 @@ Check Step action checks the original receipt only. If that operation was
 resolved, it does not silently submit the new click or apply an older result
 to it. An unresolved or unreadable journal fails closed. Cancellation discards
 the UI result; it does not undo server work or promise to terminate it.
+Auto Check retains its non-bubble presentation path and never polls or replaces
+an unresolved manual operation. Explicit Check Step is required to reconcile it.
 
 ## Verification and remaining work
 
@@ -46,7 +46,7 @@ python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api
 python scripts/smoke_local_tutor_transport.py
 ```
 
-77 API tests passed (including seven desktop transport tests). The loopback
+79 API tests passed (including nine desktop transport tests). The loopback
 smoke ran the real opt-in Uvicorn factory against a freshly migrated disposable
 SQLite database, performed Check Step, and verified exactly one synthetic
 reasoning write. Failure-mode tests inject timeouts/connection loss; the
@@ -55,8 +55,10 @@ interactive main-window screenshot comparison or physical-tablet testing ran.
 No real learning data, live providers, remote rendering, deployment or Kotlin
 were used.
 
-Next: migrate Auto Check separately, preserving its existing non-bubble
-presentation and preventing an automatic ink event from replacing an ambiguous
-manual request. Then gate each remaining tutor action independently and verify
-the actual desktop presentation before moving on to the owned resources,
-search, graph/history and durable-media areas.
+Next: verify desktop Ask/Explain parity before routing it through HTTP. The
+existing desktop orchestrator is created without a provider and can return
+offline guidance; the default local API intentionally rejects ASK/EXPLAIN
+without an injected provider. Do not switch the action until this difference
+is handled and the existing bubble, citations and cancellation paths pass
+synthetic tests. No desktop Hint action was found in the inspected dispatch.
+Then proceed to owned resources/search/graph/history and durable media in order.
