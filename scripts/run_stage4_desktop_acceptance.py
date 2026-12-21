@@ -66,6 +66,25 @@ def _install_notebook_smoke():
                     assert main.current_board.title == title
                     assert any(item.get("text") == marker for item in main.scene.to_dict_list())
                     print("Qt notebook round trip passed: new canvas, real save, leave, visible standalone list, reopen.", flush=True)
+                    title_edit = main.title_edit
+                    toolbar = title_edit.parentWidget()
+                    long_title = "Stage 4 Unicode title | " + "A" * 120 + " தமிழ் "
+                    for width, height in ((1280, 800), (900, 600)):
+                        main.resize(width, height)
+                        self.processEvents()
+                        for _ in range(2):
+                            title_edit.setText(long_title)
+                            self.processEvents()
+                            assert title_edit.text() == long_title and title_edit.cursorPosition() == 0
+                            controls = [toolbar.layout().itemAt(i).widget() for i in range(toolbar.layout().count())]
+                            visible = [w for w in controls if w is not None and w.isVisible()]
+                            clipped = [w.toolTip() or w.objectName() or type(w).__name__ for w in visible
+                                       if w.mapTo(main, w.rect().topRight()).x() >= main.width()]
+                            print(f"Qt toolbar {main.width()}x{main.height()}: title width {title_edit.width()}, "
+                                  f"clipped controls: {clipped}", flush=True)
+                            main.btn_theme_toggle.click()
+                    title_edit.setText(title)
+                    self.processEvents()
                 except Exception:
                     traceback.print_exc()
                     self.exit(1)

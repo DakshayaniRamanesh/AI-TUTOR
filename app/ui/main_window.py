@@ -890,8 +890,8 @@ class MainWindow(QMainWindow):
         btn_back.clicked.connect(self._on_canvas_back_clicked)
         layout.addWidget(btn_back)
 
-        self.title_edit = QLineEdit(self.current_board.title, tb)
-        self.title_edit.setFixedWidth(180)
+        from .widgets.notebook_title_edit import NotebookTitleEdit
+        self.title_edit = NotebookTitleEdit(self.current_board.title, tb)
         self.title_edit.editingFinished.connect(self._on_title_changed)
         layout.addWidget(self.title_edit)
 
@@ -2127,6 +2127,7 @@ class MainWindow(QMainWindow):
 
     def _on_toolbar_save(self):
         """Persist a new notebook once, then keep that identity across saves."""
+        self._on_title_changed()
         if self._current_notebook_id:
             self._autosave_timer.stop()
             self._do_autosave(manual=True)
@@ -2191,6 +2192,8 @@ class MainWindow(QMainWindow):
             items_data = self.scene.to_dict_list()
             from app.storage.database_ops import save_desktop_notebook
             save_desktop_notebook(self._current_notebook_id, name, items_data, self.current_subject_id)
+            if manual:
+                self.title_edit.setCursorPosition(0)
             self._set_save_status("Saved", clear_after_ms=2000)
             return True
         except Exception as err:
