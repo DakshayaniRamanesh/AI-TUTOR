@@ -1,6 +1,6 @@
 # B2 local tutor API checkpoint
 
-Base: rashad2 `19acb1e2fabd48658464a8e266ffd2566f131299`. This checkpoint is maintained on `codex/kestrel-api-continuation`. Stage 4 is not complete. Desktop transport/design remain unchanged.
+Base: rashad2 `19acb1e2fabd48658464a8e266ffd2566f131299`. This checkpoint is maintained on `rashad2`; the temporary implementation branch has been retired. Stage 4 is not complete. Desktop transport/design remain unchanged.
 
 ## Composition
 

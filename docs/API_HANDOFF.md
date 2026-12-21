@@ -1,6 +1,6 @@
 # Next milestone: B0/B1 shared API
 
-The canonical Step 2–4 implementation is on `codex/kestrel-step2-4-backend-foundation`. Use that branch as the source baseline; main at `22bea0286416a18ad31543519b1b9720ed996cc7` does not contain this consolidation. No separate handoff ZIP is required once this branch is accessible.
+The canonical Step 2–4 implementation and subsequent local API checkpoint are on `rashad2`. Foundation commit `a3d885c07904691a0cc9f4c4f2e873c0028eaebe` and API checkpoint `d5789cadeb56b7393a367d6e2df4675c4053bb5f` are retained in its history. The temporary Codex branches have been retired. Use `rashad2` as the source baseline; main at `22bea0286416a18ad31543519b1b9720ed996cc7` does not contain this consolidation. No separate handoff ZIP is required once this branch is accessible.
 
 Read `docs/BACKEND_CONSOLIDATION.md` and `docs/PERSISTENCE_STORAGE.md`. Canonical parser/validator live in `backend/domain/reasoning`; context/tutor/graph/recognition services are under `backend/application`; persistence, retrieval and providers are under `backend/infrastructure`. Legacy imports remain compatible.
 
