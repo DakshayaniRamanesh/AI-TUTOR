@@ -32,6 +32,12 @@ def register_resource_routes(app, workspace, require_json, call):
     def detail(subject_id: WorkspaceId, material_id: WorkspaceId):
         return call(service.detail, subject_id, material_id)
 
+    @app.post(prefix + '/{material_id}/index', response_model=ResourceSummary,
+              dependencies=[Depends(require_json)])
+    def index(subject_id: WorkspaceId, material_id: WorkspaceId, payload: SubjectMutation):
+        from backend.application.owned_indexing import index_resource
+        return call(index_resource, workspace, subject_id, material_id, payload)
+
     @app.post(prefix, response_model=ResourceSummary, status_code=201, dependencies=boundary)
     async def upload(subject_id: WorkspaceId, request: Request, idempotency_key: WorkspaceId = Header()):
         authorized = await run_in_threadpool(call, service.check_subject, subject_id)

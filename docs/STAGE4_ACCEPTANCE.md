@@ -6,6 +6,41 @@ Do not add or replace models, remove existing provider-dependent paths, or
 count injected generation as feature verification: it verifies transport only.
 This decision does not waive interactive desktop or visual acceptance.
 
+## Required parity work before Kotlin (latest owner decision)
+
+The owner declined carrying the five outstanding limits into Kotlin. They
+are required work, not accepted exclusions: owned resource indexing,
+populated/indexed deletion, missing graph construction, safe resolution of
+uncertain/legacy tutor operations, and automatic LaTeX/compile restoration.
+The remaining native Check Step/Auto Check, graph drag/reopen and media
+cancel/reconnect acceptance gates also remain open. Stage 5 has not started.
+
+First implementation checkpoint: an explicit owned text-PDF indexing route
+now uses the existing local hierarchical parser and canonical SQLite FTS
+triggers. The existing resource Retry control becomes Index for stored PDFs;
+no new screen or styling is introduced. It runs in the workspace worker.
+This is lexical indexing only, not embeddings or OCR. Images and PDFs with
+no extractable chunks report OCR_REQUIRED and retain STORED status. Existing
+graph-derived resources still require coordinated reindexing, rather than
+silently discarding evidence. No other outstanding feature is closed by it.
+
+New verification in the existing isolated Python 3.12 environment:
+
+```text
+python -B scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_owned_indexing.py
+python -B scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api tests/integration/test_retrieval_boundaries.py tests/integration/test_material_graph_lifecycle.py
+```
+
+Observed: four new indexing cases passed; the combined run passed 170 tests
+(1897 warnings, 28.81 seconds). Actual local PDF parsing and canonical FTS
+search were exercised with synthetic documents and migrated-schema fixtures.
+The tests verify page/chunk provenance, stable reindex identities, ownership,
+request conflicts, OCR-required cases and refusal of an unmigrated FTS schema.
+These are in-process API checks, not native indexing UI or real HTTP evidence.
+No real data, paid provider calls or Kotlin changes were made. The combined
+log is retained in the local workspace at
+`outputs/API_CONTINUATION/owned-indexing-regression.txt` (outside this repository).
+
 Windows desktop checkout began clean at
 `e538e1069395194dc5bdebf3e68859df3673857c`, matching both a Git fetch
 and GitHub's `rashad2` ref. Checks used Python 3.12.7, the existing isolated

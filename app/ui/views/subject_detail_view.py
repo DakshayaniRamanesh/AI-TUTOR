@@ -141,7 +141,9 @@ class ResourceRow(QFrame):
         self.setCursor(Qt.CursorShape.PointingHandCursor)
     
     def _update_retry_visibility(self, status):
-        self.btn_retry.setVisible(status == "FAILED")
+        stored_pdf = status == "STORED" and getattr(self.material, 'resource_type', None) == 'PDF'
+        self.btn_retry.setText('Index' if stored_pdf else 'Retry')
+        self.btn_retry.setVisible(status == "FAILED" or stored_pdf)
 
     def update_status(self, status):
         if getattr(self, 'material_type', None) == "IMAGE" and status == "PARTIAL":
@@ -643,7 +645,9 @@ class SubjectDetailView(QWidget):
 
     def _on_retry_material(self, mat_id):
         if self.workspace is not None:
-            QMessageBox.information(self, "Resource Indexing", "Indexing is not enabled in local API mode.")
+            subject_id = self.current_subject_id
+            self._start_workspace_job(lambda: self.workspace.index_resource(subject_id, mat_id),
+                                      self._workspace_changed)
             return
         mat = next((m for m in self._cached_subject.materials if m.id == mat_id), None)
         if not mat: return

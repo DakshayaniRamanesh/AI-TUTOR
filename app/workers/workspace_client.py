@@ -198,6 +198,10 @@ class WorkspaceClient:
         from shared.contracts.graph_contracts import GraphSnapshot
         return GraphSnapshot.model_validate(self._request('GET','subjects/'+quote(subject_id,safe='')+'/graph'))
 
+    def index_resource(self, subject_id, material_id):
+        return self._resource_mutation(['RESOURCE_INDEX', subject_id, material_id], lambda key: self._request(
+            'POST', self._resources_route(subject_id, material_id) + '/index', {'request_id': key}))
+
     def global_graph(self):
         from shared.contracts.graph_contracts import GraphSnapshot
         return GraphSnapshot.model_validate(self._request('GET','graph'))

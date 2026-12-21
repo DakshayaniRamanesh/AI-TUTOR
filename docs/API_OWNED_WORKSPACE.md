@@ -113,6 +113,28 @@ was used.
 
 ## Owned lexical search checkpoint
 
+### Explicit local PDF indexing (subsequent checkpoint)
+
+`POST /api/v1/subjects/{sid}/resources/{id}/index` accepts `{request_id}`.
+It checks ownership and managed artifact integrity, reuses the local
+PdfHierarchicalParser and atomically replaces lexical chunks, material
+readiness and the request receipt. Canonical migrated FTS triggers are
+required; the route never installs or migrates a schema. Text PDFs are bounded
+to 200 pages, 4000 extracted chunks and two million extracted characters.
+The parser's own extraction memory/time is not a process isolation boundary;
+this remains a trusted local API. PyMuPDF is required in the workspace runtime.
+
+Successful lexical indexing reports PARTIAL (semantic search unavailable).
+Images or PDFs without extractable text return OCR_REQUIRED without claiming
+readiness. Existing graph evidence returns GRAPH_REBUILD_REQUIRED rather than
+being destroyed. Upload itself remains a distinct STORED operation. Use the
+existing Index action for stored PDFs in opt-in desktop mode. Default direct
+ingestion is unchanged. This is not full OCR/vector/graph ingestion parity.
+
+Failed extraction does not replace previous chunks. Valid request retries
+return existing metadata, with stable content-derived chunk IDs. No embedding,
+recognition or semantic-provider client is initialized by this route.
+
 `POST /api/v1/subjects/{sid}/search` accepts JSON with `query` (1–600
 characters), optional `material_id`, `limit` (1–25, default 10) and `mode`
 (default lexical). Subject ownership and any material relationship are checked
