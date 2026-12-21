@@ -22,6 +22,7 @@ from backend.infrastructure.persistence.database import Base, get_engine
 import backend.infrastructure.persistence.learning # Ensure new models are loaded
 import backend.infrastructure.persistence.api_state
 import backend.infrastructure.persistence.workspace_requests
+import backend.infrastructure.persistence.media_jobs
 
 # add your model's MetaData object here
 # for 'autogenerate' support

@@ -1,0 +1,37 @@
+# Stage 4: durable owned media (local checkpoint)
+
+## Inventory at df22414
+
+| Workflow | Desktop and legacy transport | State, outputs, and limits |
+| --- | --- | --- |
+| Text, canvas selections and PDF-based lesson generation | MainWindow text action, PenEcho lasso, PDF viewer → `request_video_generation` / `ManimVideoPollWorker`; local `/generate` and `/status`, Modal endpoints and in-process fallback | Client `_PENDING_JOBS` and server `jobs_store` are process memory. Direct may receive a path, Modal can handle bytes. MP4 goes to the existing floating player; PDF UI also offers notes, but the legacy player consumes video only. Failed/lost submissions or polling may switch execution targets. Closing UI does not cancel backend computation. |
+| Handwriting / board → LaTeX | MainWindow selection/document action → `LatexPollWorker` → `/generate_latex` and `/latex_status` | Board/notebook/subject and revision are available. Result is TeX and optionally PDF (local URL or encoded PDF); legacy pipeline stores pending state in memory, and the client may fall back after timeout. Existing MainWindow request checks guard context for results. |
+| User-edited LaTeX → PDF | Editor preview worker or synchronous export → `compile_custom_latex_pdf` → `/compile_pdf`, or direct Tectonic | Raw TeX; returns encoded PDF, desktop chooses target. Existing result is not a durable job; source is a user-authored editor buffer, with no required notebook identity. No compiler is enabled by this API checkpoint. |
+| Video annotation | Local and Modal `/annotate` exist; no wired desktop HTTP caller found in the current app | Legacy annotation mutates an existing video job, uses provider/retrieval and FFmpeg paths. Not exposed as an owned job or falsely represented as a migrated desktop feature. |
+| Imported videos and PDFs | Existing viewers open media already present | Read-only viewing is not generation and is unchanged. |
+
+Legacy `backend.local_server` loads dotenv and initializes pipelines; `backend.modal_app` declares Modal configuration and cloud routines. Neither is imported by the owned media API, its status reads or the deterministic test harness. The default stateless API still has no media routes.
+
+## Durable boundary
+
+The SQLite `media_jobs` row is also the idempotency receipt. Each actor/request ID has a unique row with a server UUID, normalized payload fingerprint, and explicit target. An exact replay returns the original job, including after the executor is unconfigured. Mutated intent returns a conflict. The actor is service-bound, not caller-supplied; supplied notebook/subject/material/learning-session IDs must belong to the actor and agree with one another. Blank boards need existing owned learning-session evidence. The API accepts portable bounded inputs and does not open a supplied path.
+
+`QUEUED → CLAIMED → RUNNING → SUCCEEDED | FAILED | UNCERTAIN`. Early cancellation makes queued/claimed work `CANCELLED` without execution. Running cancellation moves to `CANCEL_REQUESTED`; only an executor acknowledgment permits `CANCELLED`, while a valid finished output may still win. Only a database claim token can start/settle a job. Acknowledging an uncertain outcome records `ACKNOWLEDGED`; this does not undo effects or permit reusing the same request ID for another execution.
+
+One worker per local SQLite database on a single host. Claim and submission are serialized by SQLite, not a Python mutex. Recovery requires the worker's OS lock. The lock is held while execution runs, including after API shutdown has requested polling to stop. After an interrupted process, the next lock holder leaves queued jobs claimable and marks claimed/running/cancel-requested jobs `UNCERTAIN`. This conservative policy also covers a crash between claim and start. No age-based timeout can prove work stopped. There is no distributed or exactly-once execution/billing guarantee.
+
+A composition can explicitly inject an executor per supported kind, receiving kind, payload, unique staging directory and a cancellation callback. Ordinary exceptions mean uncertain outcome; `ExecutionFailed` and `ConfirmedCancellation` have stronger meanings and must be used only with corresponding evidence. The default human-run API factory is **inspection-only** and rejects new submissions with `executor_unavailable`. It does not initialize a provider, renderer, compiler, or remote target.
+
+## Artifacts and access
+
+A successful result requires the expected verified output types (MP4 for a lesson, Markdown for notes, TeX for LaTeX with optional PDF, PDF for compilation). The MP4 check validates finite top-level container boxes, not codec playback. PDF is parsed, text is UTF-8 with bounds, and completed outputs have size and SHA-256 checks. Generated names are published without overwrite and become discoverable only after the fenced database commit. An owned download supports full/HEAD/single-byte range responses. Missing or changed bytes yield a distinct error. Partial/staged artifacts are retained, never served, with no automatic deletion. Keep the explicit local data root private; this is not remote auth or an untrusted multi-tenant filesystem boundary.
+
+Apply the additive `d5e6f7a8b9c0` migration to a disposable SQLite fixture with `python -m alembic upgrade head` under an explicit synthetic data-root/DB configuration. Existing subject/notebook rows are retained; no API or desktop startup auto-migrates. Do not downgrade by deleting media tables or receipts; restore a reviewed backup if necessary.
+
+Default inspection on loopback:
+```
+python -m uvicorn backend.api.local_media:create_local_media_app --factory --host 127.0.0.1 --port 8767 --no-proxy-headers
+```
+Requires absolute `KESTREL_DATA_ROOT`, existing `KESTREL_API_ACTOR_ID`, an existing migrated SQLite file under the root, `backend/requirements-local-workspace.txt` dependencies, and Pillow for PNG/JPEG input. No CORS; bind loopback only. The status support is not remote authentication.
+
+Verification: `python scripts/run_stage4_offline.py -q --confcutdir=tests/api tests/api/test_media_jobs.py` (15 passed). Includes synthetic upgrade, separate-session contention, real subprocess crash with OS lock contention, restart/replay, deterministic executor results, and in-process ASGI ownership/artifact checks. It does not exercise live provider calls, codec playback, desktop integration, or Stage 4 visual acceptance.
