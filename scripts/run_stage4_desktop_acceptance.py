@@ -14,6 +14,60 @@ import tempfile
 import sysconfig
 
 
+def _install_notebook_smoke():
+    """Exercise the real MainWindow in Qt's offscreen test platform."""
+    import traceback
+    from PyQt6 import QtCore, QtTest, QtWidgets
+
+    class AcceptanceApplication(QtWidgets.QApplication):
+        def exec(self):
+            start = QtCore.QElapsedTimer()
+            start.start()
+            timer = QtCore.QTimer(self)
+            timer.setInterval(100)
+
+            def check():
+                main = next((w for w in self.topLevelWidgets()
+                             if w.windowTitle() == "Kestrel" and w.isVisible()
+                             and hasattr(w, "home_view")), None)
+                if main is None and start.elapsed() < 15000:
+                    return
+                timer.stop()
+                try:
+                    assert main is not None, "Kestrel did not expose its actual MainWindow"
+                    from app.ui.items.sticky_note import StickyNote
+                    title = "Synthetic Stage 4 notebook"
+                    marker = "Acceptance: notebook survives reopening"
+                    QtTest.QTest.mouseClick(main.home_view.btn_blank, QtCore.Qt.MouseButton.LeftButton)
+                    assert main._current_notebook_id is None
+                    main.scene.addItem(StickyNote(text=marker))
+                    original = QtWidgets.QInputDialog.getText
+                    QtWidgets.QInputDialog.getText = lambda *args, **kwargs: (title, True)
+                    try:
+                        main._on_toolbar_save()
+                    finally:
+                        QtWidgets.QInputDialog.getText = original
+                    board_id = main._current_notebook_id
+                    assert board_id and main.lbl_save_status.text() == "Saved"
+                    main.scene.clear()
+                    main._on_load_notebook_requested(board_id)
+                    assert main._current_notebook_id == board_id
+                    assert main.current_board.title == title
+                    assert any(item.get("text") == marker for item in main.scene.to_dict_list())
+                    print("Qt notebook round trip passed: new canvas, real save, clear, reopen, title and note retained.", flush=True)
+                except Exception:
+                    traceback.print_exc()
+                    self.exit(1)
+                else:
+                    self.exit(0)
+
+            timer.timeout.connect(check)
+            timer.start()
+            return super().exec()
+
+    QtWidgets.QApplication = AcceptanceApplication
+
+
 def launch(mode):
     import faulthandler
     faulthandler.enable()
@@ -87,6 +141,11 @@ def launch(mode):
         previous_cwd = Path.cwd()
         os.chdir(root)
         try:
+            if mode == "notebook-smoke":
+                # The notebook test does not exercise vectors; avoid leaving an embedded
+                # Qdrant SQLite file open across Windows temporary-directory cleanup.
+                os.environ.update(QT_QPA_PLATFORM="offscreen", QDRANT_URL=":memory:")
+                _install_notebook_smoke()
             # Calling the real entry point exercises the splash, bootstrap and MainWindow.
             runpy.run_path(str(repo / "app" / "main.py"), run_name="__main__")
         finally:
@@ -98,4 +157,7 @@ def launch(mode):
 
 
 if __name__ == "__main__":
-    launch("direct")
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--notebook-smoke", action="store_true", help="Offscreen notebook save/reopen test.")
+    launch("notebook-smoke" if parser.parse_args().notebook_smoke else "direct")
