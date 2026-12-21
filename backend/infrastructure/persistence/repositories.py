@@ -111,12 +111,20 @@ class MemoryRepository:
                 session.user_id = user_id
             db.commit()
 
-    def get_or_create_active_attempt(self, session_id: str, problem_text: Optional[str] = None) -> str:
+    def get_or_create_active_attempt(self, session_id: str, problem_text: Optional[str] = None,
+                                     *, tutor_recovery: bool = False) -> str:
         with self.Session() as db:
-            attempt = db.query(ProblemAttempt).filter(
+            active = db.query(ProblemAttempt).filter(
                 ProblemAttempt.learning_session_id == session_id,
                 ProblemAttempt.status == AttemptStatus.IN_PROGRESS
-            ).first()
+            )
+            if tutor_recovery:
+                from .api_receipts import RECOVERY_SOURCE
+                continued = active.filter_by(source_type=RECOVERY_SOURCE).order_by(
+                    ProblemAttempt.started_at.desc(), ProblemAttempt.id.desc()).first()
+                if continued is not None:
+                    return continued.id
+            attempt = active.first()
             if attempt:
                 return attempt.id
                 

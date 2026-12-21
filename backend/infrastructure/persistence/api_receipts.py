@@ -3,6 +3,10 @@ import json
 import uuid
 from sqlalchemy import text
 from .api_state import ApiBoardHead, ApiBoardSnapshot, ApiRequestReceipt
+from .learning import AttemptStatus, LearningSession, ProblemAttempt, SessionStatus
+
+
+RECOVERY_SOURCE = 'OWNED_TUTOR_RECOVERY'
 
 
 class ApiStateConflict(Exception):
@@ -111,8 +115,15 @@ class ApiStateRepository:
                 if receipt.status == 'SUCCEEDED':
                     return receipt.response_json
                 # Never guess whether a crashed/failed provider operation can be rerun.
+                if receipt.status == 'PENDING':
+                    raise ApiRequestUnresolved('LEGACY_REQUEST_UNCERTAIN')
                 raise ApiRequestUnresolved(receipt.error_code or 'REQUEST_PENDING')
             base = db.query(ApiRequestReceipt).filter_by(actor_id=request.user_id)
+            # An old PENDING receipt contains no verifiable intent key or
+            # execution evidence. Switching attempts in its notebook cannot
+            # establish independent work or fence the older executable.
+            if base.filter_by(notebook_id=request.notebook_id, status='PENDING', abandonment=None).first():
+                raise ApiRequestUnresolved('LEGACY_REQUEST_UNCERTAIN')
             if base.filter_by(attempt_id=request.attempt_id, abandonment='OUTCOME_UNCERTAIN').first():
                 raise ApiRequestUnresolved('ATTEMPT_UNCERTAIN')
             intent = operation_fingerprint(request)
@@ -192,6 +203,38 @@ class ApiStateRepository:
             receipt.abandonment = 'BEFORE_EXECUTION' if before_work else 'OUTCOME_UNCERTAIN'
             receipt.intent_key = operation_fingerprint(request)
             db.commit()
+
+    def continue_after_abandonment(self, request):
+        """Allocate an empty attempt. Never reopen, edit, or replay the old work."""
+        key = (request.user_id, request.request_id)
+        with self.Session() as db:
+            self._write_lock(db)
+            receipt = db.get(ApiRequestReceipt, key)
+            if receipt is None:
+                raise ApiRequestUnresolved('RECOVERY_NOT_AVAILABLE')
+            if (receipt.notebook_id != request.notebook_id or receipt.attempt_id != request.attempt_id
+                    or receipt.fingerprint != fingerprint(normalized_request(request))):
+                raise ApiStateConflict()
+            if (receipt.abandonment != 'OUTCOME_UNCERTAIN' or receipt.status not in {'RUNNING', 'FAILED'}
+                    or receipt.intent_key != operation_fingerprint(request)):
+                raise ApiRequestUnresolved('RECOVERY_NOT_AVAILABLE')
+            session = db.get(LearningSession, request.session_id)
+            old = db.get(ProblemAttempt, request.attempt_id)
+            if (session is None or session.user_id != request.user_id or session.notebook_id != request.notebook_id
+                    or session.status != SessionStatus.ACTIVE or old is None or old.learning_session_id != session.id):
+                raise ApiRequestUnresolved('RECOVERY_NOT_AVAILABLE')
+            identity = json.dumps([request.user_id, request.notebook_id, session.id, old.id])
+            replacement_id = str(uuid.uuid5(uuid.NAMESPACE_URL, 'kestrel:owned-tutor-continue:' + identity))
+            replacement = db.get(ProblemAttempt, replacement_id)
+            if replacement is None:
+                db.add(ProblemAttempt(id=replacement_id, learning_session_id=session.id,
+                                      source_type=RECOVERY_SOURCE, source_reference=old.id,
+                                      status=AttemptStatus.IN_PROGRESS))
+                db.commit()
+            elif (replacement.learning_session_id != session.id or replacement.source_type != RECOVERY_SOURCE
+                    or replacement.source_reference != old.id or replacement.status != AttemptStatus.IN_PROGRESS):
+                raise ApiRequestUnresolved('RECOVERY_NOT_AVAILABLE')
+            return replacement_id
 
     def finish_request(self, request, response=None, error_code=None):
         with self.Session() as db:

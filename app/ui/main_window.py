@@ -2156,7 +2156,10 @@ class MainWindow(QMainWindow):
                 self.current_learning_session_id = self.memory_repo.get_or_create_active_session(
                     notebook_id=notebook_id, user_id=self.current_user_id, subject_id=self.current_subject_id,
                 )
-                self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
+                self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(
+                    self.current_learning_session_id,
+                    tutor_recovery=os.environ.get('KESTREL_TUTOR_TRANSPORT') == 'local-api',
+                )
             self.learning_controller.current_session_id = self.current_learning_session_id
             self.learning_controller.current_attempt_id = self.current_attempt_id
             self._current_notebook_id = notebook_id
@@ -2298,7 +2301,10 @@ class MainWindow(QMainWindow):
                 user_id=user_id,
                 subject_id=self.current_subject_id
             )
-            self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(self.current_learning_session_id)
+            self.current_attempt_id = self.memory_repo.get_or_create_active_attempt(
+                self.current_learning_session_id,
+                tutor_recovery=os.environ.get('KESTREL_TUTOR_TRANSPORT') == 'local-api',
+            )
             self.learning_controller.current_session_id = self.current_learning_session_id
             self.learning_controller.current_attempt_id = self.current_attempt_id
             self._update_context_indicator()
@@ -2621,13 +2627,18 @@ class MainWindow(QMainWindow):
             self._register_active_request('tutor_recovery', request)
             worker = TutorAskWorker(request, SimpleNamespace(
                 process_request=LocalTutorTransport(os.environ).abandon_pending), parent=self)
-            def show_result(message):
+            def show_result(message, continuation_id=None):
                 if not self._is_request_stale('tutor_recovery', worker.request):
+                    if continuation_id is not None:
+                        self._clear_active_requests('tutor_recovery_continuation')
+                        self.current_attempt_id = continuation_id
+                        self.learning_controller.current_attempt_id = continuation_id
+                        self._update_context_indicator()
                     recovery.update_solution('Tutor recovery', message)
                 else:
                     self._discard_tutor_bubble(recovery)
                 self._complete_active_request('tutor_recovery', worker.request.request_id)
-            worker.finished.connect(lambda result: show_result(result.feedback_text))
+            worker.finished.connect(lambda result: show_result(result.feedback_text, result.attempt_id))
             worker.error.connect(show_result)
             worker.completed.connect(lambda: self._solver_workers.remove(worker) if worker in self._solver_workers else None)
             self._solver_workers.append(worker)

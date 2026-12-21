@@ -50,6 +50,14 @@ class TutorRequestStatus(BaseModel):
     retryable: Literal[False] = False
 
 
+class TutorContinuation(BaseModel):
+    request_id: StableId
+    notebook_id: StableId
+    session_id: StableId
+    attempt_id: StableId
+    continuation_attempt_id: StableId
+
+
 class TutorAPIError(BaseModel):
     code: str
     detail: str
@@ -77,6 +85,7 @@ def register_tutor_route(app, service, require_local_json):
             'ATTEMPT_UNCERTAIN': 'This attempt may contain interrupted work. Open a different attempt for new work.',
             'REQUEST_ACTIVE_OR_LOCKED': 'The local execution lock is busy or unavailable. Nothing was abandoned.',
             'LEGACY_REQUEST_UNCERTAIN': 'This older pending receipt predates execution tracking. Nothing was abandoned.',
+            'RECOVERY_NOT_AVAILABLE': 'This operation does not authorize a new attempt in the current session.',
         }
         if code in recovery_errors:
             return failure(409, code, recovery_errors[code], request_id)
@@ -109,6 +118,16 @@ def register_tutor_route(app, service, require_local_json):
         dependencies=[Depends(require_local_json)])
     def tutor_abandon(payload: LocalTutorRequest):
         return receipt_response(payload, service.abandon_request)
+
+    @app.post('/api/v1/tutor/continue', response_model=TutorContinuation,
+        dependencies=[Depends(require_local_json)])
+    def tutor_continue(payload: LocalTutorRequest):
+        try:
+            return TutorContinuation(request_id=payload.request_id, notebook_id=payload.notebook_id,
+                session_id=payload.session_id, attempt_id=payload.attempt_id,
+                continuation_attempt_id=service.continue_request(payload))
+        except Exception as error:
+            return error_reply(error, payload.request_id)
 
     def receipt_response(payload, action):
         try:

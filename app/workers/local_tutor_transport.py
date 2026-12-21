@@ -127,6 +127,8 @@ class LocalTutorTransport:
                 return result
             raise TutorTransportError('The previous local tutor operation completed. No new request was sent.')
         if state == 'ABANDONED':
+            if data.get('abandonment') == 'OUTCOME_UNCERTAIN':
+                raise TutorTransportError('Earlier work is uncertain. Open its notebook and use /abandon-tutor to start a fresh attempt.')
             self._clear(path)
             raise TutorTransportError('The previous operation was abandoned. No new request was sent.')
         if state == 'REJECTED':
@@ -157,16 +159,30 @@ class LocalTutorTransport:
             elif result.get('state') == 'ABANDONED' and result.get('abandonment') == 'BEFORE_EXECUTION':
                 text = 'Abandoned before tutor work began. You can start a different request.'
             elif result.get('state') == 'ABANDONED' and result.get('abandonment') == 'OUTCOME_UNCERTAIN':
-                text = ('The result was abandoned, not cancelled. Earlier work may have occurred. '
-                        'Use a different attempt for new work.')
+                expected = ('notebook_id', 'session_id', 'attempt_id')
+                if any(getattr(request, key) != original.get(key) for key in expected[:2]):
+                    return self._recovery_feedback(request,
+                        'Earlier work may have occurred. Return to the original notebook and session to continue.')
+                reply_status, continuation = self._call(port, 'tutor/continue', original)
+                new_id = continuation.get('continuation_attempt_id')
+                if (reply_status != 200 or not isinstance(new_id, str) or not new_id
+                        or new_id == original.get('attempt_id')
+                        or any(continuation.get(key) != original.get(key) for key in ('request_id', *expected))):
+                    raise TutorTransportError('Could not verify a fresh attempt. The original journal is unchanged.')
+                if request.attempt_id not in (original.get('attempt_id'), new_id):
+                    raise TutorTransportError('The open attempt does not match this recovery. The original journal is unchanged.')
+                self._clear(path)
+                return self._recovery_feedback(request,
+                    'Earlier work may have occurred; it was not cancelled or repeated. A fresh attempt is ready for different work.',
+                    attempt_id=new_id)
             else:
                 raise TutorTransportError('No durable abandonment was confirmed.')
             self._clear(path)
             return self._recovery_feedback(request, text)
 
     @staticmethod
-    def _recovery_feedback(request, text):
-        return TutorResponse(request_id=request.request_id, tutor_mode='ASK', feedback_text=text)
+    def _recovery_feedback(request, text, *, attempt_id=None):
+        return TutorResponse(request_id=request.request_id, tutor_mode='ASK', feedback_text=text, attempt_id=attempt_id)
 
     def process_request(self, request):
         port, path = self._config(request)

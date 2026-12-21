@@ -31,6 +31,55 @@ an error, consult status: the database might have committed success anyway. An
 unresolved receipt is not evidence that a provider did not run or that a
 partially committed reasoning step can be rolled back.
 
+## Continue in a new attempt without rerunning old work
+
+For a current-version request whose outcome was classified
+`OUTCOME_UNCERTAIN`, an explicit `/abandon-tutor` in the original open
+notebook sends the original journal envelope to the existing abandonment
+route, then to `POST /api/v1/tutor/continue`. This additive route is disabled in
+the default API. It checks the same actor and exact original payload fingerprint,
+holds the same host execution lock, and requires a matching quarantined receipt
+and active owned learning session. It creates one empty attempt per original
+attempt, inside a SQLite transaction, with a durable source reference to the
+original. Example response (identities echoed from the original action):
+
+```json
+{"request_id":"original-request","notebook_id":"original-board","session_id":"original-session","attempt_id":"original-attempt","continuation_attempt_id":"new-attempt"}
+```
+
+Returning that ID neither runs tutoring nor proves the old operation stopped,
+failed, completed, or had no effects. It does not mark the old attempt
+complete. Original evidence and receipt data stay intact; old-attempt writes
+and exact same intent in the new attempt remain blocked. Context changes during
+the operation suppress the desktop result; opt-in notebook reopening selects
+the persisted continuation. The same explicit command can recover a dropped
+continuation reply using the original journal; ordinary status polling never
+creates an attempt or clears a journal that needs continuation. No new table,
+migration or shared math contract change. Without confirmed quarantine this
+route returns `RECOVERY_NOT_AVAILABLE`; lock contention changes nothing.
+Executable fixtures: `tests/api/test_tutor_abandonment.py`, especially
+`test_guarded_interruption_retains_write_and_quarantines_attempt` and
+`test_desktop_uncertain_continuation_recovers_a_lost_reply`.
+
+### What an old PENDING receipt cannot prove
+
+Historical pending receipts (`d5789ca`) committed before orchestration and
+atomically changed to a terminal status only when the receipt finished. They
+contain no durable execution marker or verified response. A step/validation
+event proves only a partial write, and the absence of either says nothing
+about provider calls. The current lock cannot fence still-running legacy
+executables because those executables did not acquire it. Read-only status
+reports `UNRESOLVED` with `LEGACY_REQUEST_UNCERTAIN`. Abandon/continue keep
+the original journal and block rather than guessing. Because a legacy receipt
+has no verified intent key, minting another attempt in that notebook cannot be
+used to bypass the block. A conservative operator
+policy would first retire and independently verify all old writers, preserve a
+read-only copy of the original database and journal, and explicitly quarantine
+rather than certify the original work. For future work an independently
+authorized clean fixture or store is possible; this flow does not switch
+targets, mutate the legacy receipt, or replay its intent. No timeout, manual
+deletion of evidence, or missing receipt is authority to clear the block.
+
 ## Snapshots and scope
 
 New snapshots bind the accepted canvas descriptor, block ID and group revision.
@@ -86,8 +135,8 @@ migrates a store automatically.
   the original receipt, any error code, and existing domain writes. The
   affected attempt cannot accept more tutor writes. Exact repeated intent is
   blocked across new IDs and snapshot tokens, including another attempt in the
-  same notebook; genuinely different work can use an existing different
-  owned attempt. This does not prove that a provider stopped or did not bill.
+  same notebook. The explicit continuation route can create a new owned attempt
+  for genuinely different work. This does not prove that a provider stopped or did not bill.
 - A legacy `PENDING` record predates that execution lock and cannot be safely
   abandoned through this flow. It remains blocked. The client retains the
   journal when abandonment cannot be verified.

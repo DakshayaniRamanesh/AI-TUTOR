@@ -152,6 +152,8 @@ class LocalTutorService:
         if status == 'FAILED' and code in {'PROVIDER_NOT_CONFIGURED', 'STALE_BEFORE_EXECUTION'}:
             return dict(state='REJECTED',
                         error_code='CONTEXT_CONFLICT' if code == 'STALE_BEFORE_EXECUTION' else code)
+        if status == 'PENDING':
+            return dict(state='UNRESOLVED', error_code='LEGACY_REQUEST_UNCERTAIN')
         # A failed provider response or an interrupted write does not prove that work didn't happen.
         known_codes = {'PROVIDER_FAILED', 'TUTOR_INTERNAL_ERROR', 'CONTEXT_CONFLICT'}
         return dict(state='UNRESOLVED', error_code=code if code in known_codes else 'REQUEST_PENDING')
@@ -169,6 +171,19 @@ class LocalTutorService:
         except ApiRequestUnresolved as error:
             raise TutorRequestStateError(error.code) from None
         return self.request_status(request)
+
+    def continue_request(self, request):
+        self._authorize(request, require_active=False)
+        self._validate_descriptor(request)
+        try:
+            with exclusive_file_lock(self._execution_lock):
+                return self.state.continue_after_abandonment(request)
+        except FileLockError:
+            raise TutorRequestStateError('REQUEST_ACTIVE_OR_LOCKED') from None
+        except ApiStateConflict:
+            raise TutorRevisionError() from None
+        except ApiRequestUnresolved as error:
+            raise TutorRequestStateError(error.code) from None
 
     def process_request(self, request):
         self._authorize(request)
