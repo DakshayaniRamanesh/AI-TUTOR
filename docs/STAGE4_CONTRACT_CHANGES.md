@@ -95,3 +95,22 @@ path remains unchanged. Executable fixtures:
 `tests/api/test_owned_indexing.py::test_indexed_delete_removes_only_mine_and_can_retry_file_cleanup`,
 and `tests/api/test_owned_resources.py`. The independently tested indexing
 checkpoint preceding this slice was `621156f6a31ec9d0ea18164e6c1226d3b1384c5a`.
+
+## Safe tutor continuation
+
+Additive `POST /api/v1/tutor/continue` takes the exact journaled tutor request
+(the same payload and identity as status and abandonment). It can only
+continue a current-version abandoned OUTCOME_UNCERTAIN attempt whose
+original receipt, fingerprint and intent fence remain intact. A success
+returns `{"request_id":"r","notebook_id":"n","session_id":"s","attempt_id":"old","continuation_attempt_id":"new"}`; repeating the exact call
+returns the same attempt. Never submit work by calling it. Concurrent work,
+a changed fingerprint, a foreign scope, and legacy PENDING cannot safely
+continue through this route. An archived subject is not reopened by it.
+`POST /api/v1/tutor/status` may return `state: "UNRESOLVED"` with
+`error_code: "LEGACY_REQUEST_UNCERTAIN"` for old PENDING receipts. It is
+not a failure, proof of non-execution, or automatic permission to retry.
+
+Authoritative fixture: `tests/api/test_tutor_abandonment.py`. Original
+independent source commit `bda5949d36171cd8c02dcaf6989d318156f88b78`;
+the integrated checkpoint also checks subject quarantine and native
+dispatch. Existing Ask, Explain and reasoning contracts remain unchanged.

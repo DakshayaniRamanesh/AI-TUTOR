@@ -1562,6 +1562,8 @@ class MainWindow(QMainWindow):
 
     def _on_auto_ai_toggled(self, enabled: bool):
         self.scene.auto_ai_enabled = enabled
+        if not enabled:
+            self.scene._auto_ai_timer.stop()
 
     def _on_auto_ai_delay_changed(self, delay: float):
         self.scene.auto_ai_delay_sec = delay
@@ -1650,6 +1652,14 @@ class MainWindow(QMainWindow):
     def _show_overflow_menu(self):
         menu = QMenu(self)
         
+        # Keep explicit handwriting auto-check discoverable in the existing menu.
+        act_auto_check = QAction("Auto Check handwriting", self)
+        act_auto_check.setCheckable(True)
+        act_auto_check.setChecked(self.scene.auto_ai_enabled)
+        act_auto_check.toggled.connect(self._on_auto_ai_toggled)
+        menu.addAction(act_auto_check)
+        menu.addSeparator()
+
         # Add actions to menu
         act_save = QAction("Save Board", self)
         act_save.triggered.connect(self._on_toolbar_save)

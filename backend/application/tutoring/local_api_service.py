@@ -177,6 +177,11 @@ class LocalTutorService:
         self._validate_descriptor(request)
         try:
             with exclusive_file_lock(self._execution_lock):
+                if request.subject_id:
+                    with self.Session() as db:
+                        subject = db.get(Subject, request.subject_id)
+                        if subject is None or subject.archived_at is not None:
+                            raise TutorScopeError()
                 return self.state.continue_after_abandonment(request)
         except FileLockError:
             raise TutorRequestStateError('REQUEST_ACTIVE_OR_LOCKED') from None

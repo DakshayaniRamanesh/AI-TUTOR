@@ -118,7 +118,28 @@ def _install_notebook_smoke(restart_root=None, *, reopen=False):
     QtWidgets.QApplication = AcceptanceApplication
 
 
-def launch(mode, restart_root=None, *, reopen=False):
+def _install_fixed_recognition():
+    """Keep the real GUI event, worker and tutor transport; only recognition is fixed."""
+    from backend.application.recognition import vision_recognizer
+    from shared.contracts.recognition import RecognitionResult
+
+    class FixedRecognizer:
+        def __init__(self, client):
+            pass
+
+        def recognize(self, request):
+            body = request.model_dump(exclude={"image_b64", "expected_type"})
+            body.update(status="SUCCESS", content_type="EQUATION", confidence=1.0,
+                        plain_text="x=2" if request.is_auto_check else "2x=4",
+                        provider_name="synthetic-fixture")
+            print(f"synthetic recognition auto={request.is_auto_check}", flush=True)
+            return RecognitionResult(**body)
+
+    vision_recognizer.RealProviderClient = object
+    vision_recognizer.VisionRecognizer = FixedRecognizer
+
+
+def launch(mode, restart_root=None, *, reopen=False, fixed_recognition=False):
     import faulthandler
     faulthandler.enable()
     repo = Path(__file__).resolve().parents[1]
@@ -246,6 +267,8 @@ def launch(mode, restart_root=None, *, reopen=False):
                         time.sleep(0.05)
                     if not server.started:
                         raise RuntimeError(f"The synthetic {name} service did not start.")
+            if fixed_recognition:
+                _install_fixed_recognition()
             # Calling the real entry point exercises the splash, bootstrap and MainWindow.
             runpy.run_path(str(repo / "app" / "main.py"), run_name="__main__")
         finally:
@@ -287,7 +310,11 @@ if __name__ == "__main__":
     tests.add_argument("--cold-restart-smoke", action="store_true", help="Save and reopen in fresh processes.")
     tests.add_argument("--owned-loopback", action="store_true", help="Native UI with synthetic tutor/workspace APIs.")
     tests.add_argument("--restart-pass", nargs=3, help=argparse.SUPPRESS)
+    parser.add_argument("--fixed-recognition", action="store_true",
+                        help="Use fixed recognition for the native manual/automatic tutor dispatch only.")
     args = parser.parse_args()
+    if args.fixed_recognition and (args.notebook_smoke or args.cold_restart_smoke or args.restart_pass):
+        parser.error("Fixed recognition is for a native interactive fixture.")
     if args.cold_restart_smoke:
         _cold_restart_smoke()
     elif args.restart_pass:
@@ -302,4 +329,4 @@ if __name__ == "__main__":
         launch("notebook-smoke", root, reopen=stage == "reopen")
     else:
         launch("owned-loopback" if args.owned_loopback else
-               "notebook-smoke" if args.notebook_smoke else "direct")
+               "notebook-smoke" if args.notebook_smoke else "direct", fixed_recognition=args.fixed_recognition)

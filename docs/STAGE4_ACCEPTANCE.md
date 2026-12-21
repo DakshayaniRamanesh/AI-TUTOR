@@ -6,6 +6,31 @@ Do not add or replace models, remove existing provider-dependent paths, or
 count injected generation as feature verification: it verifies transport only.
 This decision does not waive interactive desktop or visual acceptance.
 
+## Tutor continuation and native dispatch checkpoint
+
+On the guarded Windows candidate, the existing pen/Feather action sent
+Check Step, and the existing overflow menu exposed a default-off Auto Check
+toggle. Two separate fresh instances used fixed synthetic recognition only;
+the real desktop dispatch, worker, validation and persistence ran in both.
+Direct and opt-in returned UNKNOWN for the first fixture and VALID for the
+equivalent next step. The opt-in service had CHECK_STEP and AUTO_CHECK
+receipts; direct wrote the same two reasoning steps with no API receipts.
+
+Native `/abandon-tutor` recovered a controlled interrupted opt-in operation:
+the fixture staged the original request as RUNNING without a handler holding
+the execution lock. The desktop showed “Earlier work may have occurred” and
+a fresh attempt was ready. Read-only inspection found the original RUNNING
+receipt preserved with OUTCOME_UNCERTAIN, two original reasoning steps,
+exactly one fresh empty IN_PROGRESS attempt, and no pending journal. The
+preceding native checkpoint tested already-completed and never-delivered
+cases; automated fixtures independently exercised partial writes, late
+delivery, current lock, changed payload and a lost continuation response.
+Legacy PENDING without execution evidence remains blocked, with an explicit
+conservative policy, not a forced clearance.
+
+Guarded focused tutor, recovery, transport and guidance: 44 passed.
+No live handwriting recognition, provider traffic or user data was used.
+
 ## Recoverable deletion checkpoint
 
 Guarded Windows native: used the existing Resources confirmation to delete
